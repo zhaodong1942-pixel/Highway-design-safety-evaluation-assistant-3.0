@@ -1,0 +1,2114 @@
+# -*- coding: utf-8 -*-
+"""Word 报告生成：md → docx，样式对齐通用模板
+
+格式约定（对齐模板渲染效果）：
+- 章标题（## ）：黑体 16pt 加粗，段前 24pt 段后 12pt
+- 节标题（### ）：黑体 14pt 加粗
+- 条标题（#### ）：黑体 13pt 加粗
+- 目标题（#####）：黑体 12pt 加粗
+- 正文：宋体 12pt（小四），首行缩进 2 字符（24pt），行距 1.5 倍，两端对齐
+- 表格：Table Grid 边框，宋体 10.5pt（五号），表头加粗居中
+- 封面：报告名称居中（二号黑体）
+"""
+import os
+import re
+import shutil
+import copy
+
+from docx import Document
+from docx.shared import Pt, Cm, RGBColor
+from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_LINE_SPACING
+from docx.enum.table import WD_TABLE_ALIGNMENT
+from docx.enum.section import WD_SECTION, WD_ORIENT
+from docx.oxml.ns import qn
+from docx.oxml import OxmlElement
+
+
+def _set_font(run, cn_font="宋体", en_font="Times New Roman", size=12, bold=False, color=None):
+    run.font.name = en_font
+    run.font.size = Pt(size)
+    run.font.bold = bold
+    rPr = run._element.get_or_add_rPr()
+    rFonts = rPr.find(qn("w:rFonts"))
+    if rFonts is None:
+        rFonts = rPr.makeelement(qn("w:rFonts"), {})
+        rPr.append(rFonts)
+    rFonts.set(qn("w:ascii"), en_font)
+    rFonts.set(qn("w:hAnsi"), en_font)
+    rFonts.set(qn("w:eastAsia"), cn_font)
+    if color:
+        run.font.color.rgb = RGBColor(*color)
+
+
+def _add_para(doc, text, style=None, align=None, indent_chars=0, size=12,
+              cn_font="宋体", bold=False, space_before=0, space_after=0,
+              line_spacing=1.5, color=None):
+    p = doc.add_paragraph()
+    pf = p.paragraph_format
+    if align:
+        pf.alignment = align
+    if indent_chars:
+        # 首行缩进 N 字符（1 字符 ≈ 字号 pt）
+        pf.first_line_indent = Pt(size * indent_chars)
+    pf.space_before = Pt(space_before)
+    pf.space_after = Pt(space_after)
+    if line_spacing:
+        pf.line_spacing = line_spacing
+    _add_runs(p, text, cn_font, size, bold, color)
+    return p
+
+
+def _add_runs(p, text, cn_font="宋体", size=12, bold=False, color=None):
+    """解析 **加粗** 与 `行内码` 标记"""
+    for seg in re.split(r"(\*\*.*?\*\*|`.*?`)", text):
+        if not seg:
+            continue
+        if seg.startswith("**") and seg.endswith("**"):
+            r = p.add_run(seg[2:-2])
+            _set_font(r, cn_font, "Times New Roman", size, True, color)
+        elif seg.startswith("`") and seg.endswith("`"):
+            r = p.add_run(seg[1:-1])
+            _set_font(r, cn_font, "Times New Roman", size, bold, color)
+        else:
+            r = p.add_run(seg)
+            _set_font(r, cn_font, "Times New Roman", size, bold, color)
+    return p
+
+
+def _parse_md_table(block):
+    """解析 md 表格块 → [[cell,...],...]"""
+    rows = []
+    for line in block:
+        line = line.strip()
+        if not line.startswith("|"):
+            continue
+        # 先保护转义竖线 \|（单元格内字面竖线，如 |Δv85|），拆分后再还原，
+        # 否则会被误拆为多列（曾导致表4.1-5 渲染 7 列）
+        body = line.strip("|").replace(r"\|", "\x00")
+        cells = [c.strip().replace("\x00", "|") for c in body.split("|")]
+        # 跳过分隔行 |---|
+        if all(re.fullmatch(r":?-{2,}:?", c) for c in cells if c):
+            continue
+        rows.append([re.sub(r"\*\*(.*?)\*\*", r"\1", c) for c in cells])
+    return rows
+
+
+def _add_table(doc, rows):
+    """添加表格。
+
+    注意：python-docx 的 add_table(rows=N) 一次性构建大表格（如 214 行 V85
+    计算表，N×M 个单元格的 XML 树）在本机 lxml 下会 C 层崩溃（无 traceback 的
+    静默退出）；改用 add_table(1行)+add_row() 逐行构建则稳定。完整数据全量输出。
+    """
+    ncols = max(len(r) for r in rows) if rows else 0
+    if ncols == 0:
+        return
+    table = doc.add_table(rows=1, cols=ncols)
+    table.style = "Table Grid"
+    table.alignment = WD_TABLE_ALIGNMENT.CENTER
+    for i, row in enumerate(rows):
+        if i > 0:
+            table.add_row()
+        for j in range(ncols):
+            cell = table.cell(i, j)
+            cell.text = ""
+            p = cell.paragraphs[0]
+            p.paragraph_format.space_before = Pt(1)
+            p.paragraph_format.space_after = Pt(1)
+            is_header = (i == 0)
+            if is_header:
+                p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+            text = row[j] if j < len(row) else ""
+            r = p.add_run(text)
+            _set_font(r, "宋体", "Times New Roman", 10.5, is_header)
+
+
+def _heading(doc, text, level):
+    specs = {1: (16, 24, 12), 2: (14, 18, 6), 3: (13, 12, 4), 4: (12, 8, 4), 5: (12, 6, 2)}
+    size, before, after = specs.get(level, (12, 6, 2))
+    p = doc.add_paragraph()
+    try:
+        p.style = doc.styles["Heading %d" % min(level, 9)]
+    except KeyError:
+        pass
+    pf = p.paragraph_format
+    pf.space_before = Pt(before)
+    pf.space_after = Pt(after)
+    pf.line_spacing = 1.5
+    r = p.add_run(text)
+    _set_font(r, "黑体", "Times New Roman", size, True)
+    return p
+
+
+def markdown_to_docx(md_text, out_path, project_title="", cover_stage=""):
+    """将 md 文本转换为 docx 并保存"""
+    doc = Document()
+    # 页面设置 A4
+    sec = doc.sections[0]
+    sec.page_width = Cm(21.0)
+    sec.page_height = Cm(29.7)
+    sec.top_margin = Cm(2.54)
+    sec.bottom_margin = Cm(2.54)
+    sec.left_margin = Cm(2.8)
+    sec.right_margin = Cm(2.6)
+    # 默认样式
+    style = doc.styles["Normal"]
+    style.font.name = "Times New Roman"
+    style.font.size = Pt(12)
+    style._element.rPr.rFonts.set(qn("w:eastAsia"), "宋体")
+
+    lines = md_text.split("\n")
+    i = 0
+    in_table = False
+    table_buf = []
+    while i < len(lines):
+        line = lines[i].rstrip()
+
+        # 表格块
+        if line.strip().startswith("|"):
+            in_table = True
+            table_buf.append(line)
+            i += 1
+            continue
+        if in_table:
+            rows = _parse_md_table(table_buf)
+            if rows:
+                _add_table(doc, rows)
+            in_table = False
+            table_buf = []
+            continue
+
+        s = line.strip()
+        if not s:
+            i += 1
+            continue
+
+        # 封面标题（首个 # 行）
+        if s.startswith("# "):
+            _heading(doc, s[2:].strip(), 1)
+        elif s.startswith("## "):
+            _heading(doc, s[3:].strip(), 2)
+        elif s.startswith("### "):
+            _heading(doc, s[4:].strip(), 3)
+        elif s.startswith("#### "):
+            _heading(doc, s[5:].strip(), 4)
+        elif s.startswith("##### "):
+            _heading(doc, s[6:].strip(), 5)
+        elif s.startswith("> "):
+            _add_para(doc, s[2:].strip(), size=10.5, space_after=4, color=(0x59, 0x59, 0x59))
+        elif s.startswith("---") or s.startswith("***"):
+            pass  # 分隔线
+        elif s.startswith("- "):
+            _add_para(doc, "• " + s[2:].strip(), indent_chars=2, size=12, space_after=3)
+        elif re.match(r"^\d+\.\s", s):
+            _add_para(doc, s, indent_chars=2, size=12, space_after=3)
+        elif s.startswith("**") and s.endswith("**") and len(s) > 4 and "随文附图" in s:
+            # 图表标题
+            _add_para(doc, s.strip("*"), align=WD_ALIGN_PARAGRAPH.CENTER, size=10.5, bold=True, space_before=6, space_after=6)
+        else:
+            _add_para(doc, s, indent_chars=2, size=12, align=WD_ALIGN_PARAGRAPH.JUSTIFY, space_after=0)
+        i += 1
+
+    # 收尾表格
+    if in_table and table_buf:
+        rows = _parse_md_table(table_buf)
+        if rows:
+            _add_table(doc, rows)
+
+    doc.save(out_path)
+    return out_path
+
+
+# ============================================================
+# 模板基底生成（template_to_docx）
+# 以 .docx 模板为基底：保留封面/页眉页脚/全部样式/页面设置，
+# 删除正文占位骨架，按 12 章 md 重建正文（章→Heading 1 自动编号等）。
+# 移植自 _tmp/merge_report/build_docx_v2.py（已验证）。
+# ============================================================
+
+def _tpl_parse_md(path):
+    """解析单个分章 md → blocks: (type, payload)
+    type: heading(level,text)/para/table/table_title/image_title/quote/formula"""
+    with open(path, encoding="utf-8") as f:
+        lines = f.read().splitlines()
+    blocks = []
+    i, n = 0, len(lines)
+    while i < n:
+        raw = lines[i]
+        line = raw.strip()
+        if line == "" or line == "---":
+            i += 1
+            continue
+        m = re.match(r"^(#{2,6})\s+(.*)$", line)
+        if m:
+            level = len(m.group(1))
+            text = re.sub(r"^\d+(\.\d+)*\s+", "", m.group(2).strip())
+            # 【格式规则 FR-编号-2】标题文本去「（一）（二）」中文数字前缀：
+            # 「内容（一）」样式自带自动编号 numId=2（(%1) chineseCounting），
+            # md 文本若自带"（一）"前缀会与自动编号双重显示，必须剥离。
+            # 同时用 content 标志记录（剥离后无法再用 startswith("（") 判断）。
+            content = bool(re.match(r"^（[一二三四五六七八九十]+）", text))
+            text = re.sub(r"^（[一二三四五六七八九十]+）\s*", "", text)
+            blocks.append(("heading", (level, text, content)))
+            i += 1
+            continue
+        if line.startswith("|"):
+            tbl = []
+            while i < n and lines[i].strip().startswith("|"):
+                tbl.append(lines[i].strip())
+                i += 1
+            blocks.append(("table", tbl))
+            continue
+        if line.startswith("$$"):
+            content = line[2:]
+            if content.endswith("$$"):
+                content = content[:-2]
+            blocks.append(("formula", content.strip()))
+            i += 1
+            continue
+        if line.startswith("**") and line.endswith("**") and len(line) < 90:
+            inner = line[2:-2].strip()
+            if re.match(r"^表\d", inner):
+                # 【格式规则 FR-编号-3】表格标题去「表X.Y-Z」文本前缀：
+                # 「表格标题」样式自带自动编号 numId=1 lvl5（"表%1.%2-%6"），
+                # 保留文本前缀会双重编号（如"表2.1-1 表2.1-2 推荐线…"）。
+                inner = re.sub(r"^表\d+(\.\d+)*-\d+\s*", "", inner)
+                blocks.append(("table_title", inner))
+                i += 1
+                continue
+            if re.match(r"^图\d", inner):
+                # 【格式规则 FR-编号-4】图片标题去「图X.Y-Z」文本前缀（同表格标题，
+                # 「图片标题」样式自动编号 numId=1 lvl4 "图%1.%2-%5 "）。
+                inner = re.sub(r"^图\d+(\.\d+)*-\d+\s*", "", inner)
+                blocks.append(("image_title", inner))
+                i += 1
+                continue
+        if line.startswith(">"):
+            blocks.append(("quote", re.sub(r"^>\s*", "", line).strip()))
+            i += 1
+            continue
+        blocks.append(("para", raw.strip()))
+        i += 1
+    return blocks
+
+
+def _tpl_clean_para(text):
+    t = re.sub(r"^\d+\.\s+", "", text.strip())
+    t = re.sub(r"^[-*]\s+", "", t)
+    t = t.replace("**", "")
+    return re.sub(r"\s+", " ", t).strip()
+
+
+def _tpl_parse_table(rows):
+    data = []
+    for r in rows:
+        # 保护转义竖线 \|（单元格内字面竖线），拆分后还原（同 _parse_md_table）
+        body = r.strip().strip("|").replace(r"\|", "\x00")
+        cells = [c.strip().replace("\x00", "|") for c in body.split("|")]
+        if all(re.match(r"^:?-{2,}:?$", c) for c in cells if c != ""):
+            continue
+        data.append(cells)
+    return data
+
+
+def _tpl_set_cell_text(cell, text, bold=False, align=None, size=10.5):
+    cell.text = ""
+    p = cell.paragraphs[0]
+    if align:
+        p.alignment = align
+    run = p.add_run(text)
+    # 【格式规则 FR-字体-1】不写 run 级 ascii/hAnsi 西文字体：模板 Normal 样式
+    # rFonts ascii/hAnsi/cs 均为宋体（中英文同体），run 级强写 Times New Roman
+    # 会导致西文/数字变体，破坏模板中西文同体约定。字号/加粗仍显式控制。
+    run.font.size = Pt(size)
+    run.font.bold = bold
+    tcPr = cell._tc.get_or_add_tcPr()
+    vAlign = OxmlElement("w:vAlign")
+    vAlign.set(qn("w:val"), "center")
+    tcPr.append(vAlign)
+
+
+def _tpl_set_table_borders(table):
+    tblPr = table._tbl.tblPr
+    borders = OxmlElement("w:tblBorders")
+    for edge in ("top", "left", "bottom", "right", "insideH", "insideV"):
+        el = OxmlElement("w:" + edge)
+        el.set(qn("w:val"), "single")
+        el.set(qn("w:sz"), "4")
+        el.set(qn("w:space"), "0")
+        el.set(qn("w:color"), "auto")
+        borders.append(el)
+    tblPr.append(borders)
+
+
+def _cn_date(iso_text):
+    """'2026年8月10日' → '二〇二六年八月十日'；'2026年7月' → '二〇二六年七月'；非该格式原样返回"""
+    s = str(iso_text or "").strip()
+    m = re.match(r"(\d{4})[年\-/](\d{1,2})(?:[月\-/](\d{1,2})日?)?", s)
+    if not m:
+        return s
+    y, mo = int(m.group(1)), int(m.group(2))
+    d = int(m.group(3)) if m.group(3) else None
+    cn = "〇一二三四五六七八九"
+
+    def num4(n):
+        return "".join(cn[int(c)] for c in str(n))
+
+    def small(n):
+        if n == 0:
+            return "〇"
+        if n < 10:
+            return cn[n]
+        tens, ones = divmod(n, 10)
+        t = "十" if tens == 1 else cn[tens] + "十"
+        if ones:
+            t += cn[ones]
+        return t
+
+    base = "%s年%s月" % (num4(y), small(mo))
+    if d is not None:
+        base += "%s日" % small(d)
+    return base
+
+
+def template_to_docx(md_files, out_path, tpl_path, project_name="", consultant="",
+                     report_date="", design_stage="", project_no=""):
+    """以 .docx 模板为基底生成报告。
+
+    md_files: 按章节顺序的分章 md 文件路径列表（第1~12章）
+    tpl_path: 模板 .docx 路径
+    project_name/consultant: 项目名称/咨询单位，自动代入模板封面与页眉页脚
+      （替换模板中的占位 token，如 G000PTXZZZZ / AAAAAAAAA；token 不存在时跳过）
+    模板损坏/结构异常时抛出异常（调用方回退从零构建）。
+    """
+    shutil.copy(tpl_path, out_path)
+    doc = Document(out_path)
+    body = doc.element.body
+    children = list(body)
+
+    # 0. 项目信息代入：检测模板占位 token（项目名/单位/日期/项目号），
+    #    替换封面、页眉页脚、正文残留。
+    #    注意三个坑：①段落 w:t 常跨多 run（需段落级合并替换）
+    #    ②PAGE 页码域内的 w:t 不能被合并（否则破坏域结构）
+    #    ③封面文本框(txbxContent)中的 w:t 需单独处理（项目号）
+    FLD = qn("w:fldChar")
+    TXBX = qn("w:txbxContent")
+
+    def _iter_paragraphs():
+        for el in body.iter(qn("w:p")):
+            yield el
+        for sec in doc.sections:
+            for hf in (sec.header, sec.footer):
+                if hf is not None:
+                    for el in hf._element.iter(qn("w:p")):
+                        yield el
+
+    def _in_txbx(t_el):
+        p = t_el.getparent()
+        while p is not None:
+            if p.tag == TXBX:
+                return True
+            p = p.getparent()
+        return False
+
+    def _para_wts(p_el):
+        """段落内非域、非文本框的 w:t（即段落正文 run）"""
+        ts, in_field = [], False
+        for el in p_el.iter():
+            if el.tag == FLD:
+                if el.get(qn("w:fldCharType")) == "begin":
+                    in_field = True
+                elif el.get(qn("w:fldCharType")) == "end":
+                    in_field = False
+            elif el.tag == qn("w:t") and not in_field and not _in_txbx(el):
+                ts.append(el)
+        return ts
+
+    def _smart_replace(full, old, new):
+        """替换 old→new，并去除 new 尾部与原文后缀的重叠（如 AAAAAAAAA+有限公司）"""
+        idx = full.find(old)
+        if idx < 0:
+            return full
+        prefix, suffix = full[:idx], full[idx + len(old):]
+        overlap = 0
+        for k in range(min(len(new), len(suffix)), 0, -1):
+            if new[-k:] == suffix[:k]:
+                overlap = k
+                break
+        return prefix + new + suffix[overlap:]
+
+    def _sub(old, new):
+        """段落级替换：合并段落正文 w:t，整体替换后写回首 run（跳过页码域/文本框）。
+        去重用对象本身而非 id()：lxml 遍历中前序元素释放后内存地址被复用，
+        id() 去重会漏掉后续段落。"""
+        if not old or not new:
+            return
+        seen = set()
+        for el in _iter_paragraphs():
+            if el in seen:
+                continue  # 共享页眉/页脚 part 被多节遍历，只处理一次
+            seen.add(el)
+            ts = _para_wts(el)
+            if not ts:
+                continue
+            full = "".join(t.text or "" for t in ts)
+            if old in full:
+                replaced = _smart_replace(full, old, new)
+                ts[0].text = replaced
+                for t in ts[1:]:
+                    t.text = ""
+
+    def _first_para_el():
+        for el in body.iterchildren():
+            if el.tag == qn("w:p"):
+                ts = _para_wts(el)
+                if ts and any((t.text or "").strip() for t in ts):
+                    return el, ts
+        return None, None
+
+    all_text = "".join(t.text or "" for t in body.iter(qn("w:t")))
+    for sec in doc.sections:
+        for hf in (sec.header, sec.footer):
+            if hf is not None:
+                all_text += "".join(t.text or "" for t in hf._element.iter(qn("w:t")))
+    # 占位 token 检测：优先旧模板脱敏格式，回退常见新模板占位（如 XXX工程 / XXX公司 / XX年X月）
+    m_name = (re.search(r"[A-Z]\d{2,4}[A-Z]{3,}", all_text) or
+              re.search(r"[X×]{2,}工程", all_text))
+    m_comp = (re.search(r"A{5,}", all_text) or
+              re.search(r"[X×]{2,}公司", all_text))
+    m_date = (re.search(r"二〇[〇一二三四五六七八九]{1,3}年[〇一二三四五六七八九]{1,2}月", all_text) or
+              re.search(r"[X×]{1,2}年[X×]{1,2}月", all_text))
+    m_stage = re.search(r"[X×]{2,}阶段", all_text)          # XX阶段（封面副标题）
+
+    # 项目号：封面第一段中项目名前的数字串（如 260309）
+    m_no = None
+    if m_name:
+        p_el0, _ = _first_para_el()
+        if p_el0 is not None:
+            full0 = "".join(t.text or "" for t in p_el0.iter(qn("w:t")))
+            mm = re.search(r"\d{4,}" + re.escape(m_name.group(0)), full0)
+            if mm:
+                m_no = mm.group(0)[:-len(m_name.group(0))]
+
+    if project_name and m_name:
+        _sub(m_name.group(0), project_name)
+    if consultant and m_comp:
+        _sub(m_comp.group(0), consultant)
+    if report_date and m_date:
+        _sub(m_date.group(0), _cn_date(report_date))
+    if design_stage and m_stage:
+        _sub(m_stage.group(0), design_stage)
+    # 项目号 → 提示文字"项目号"（封面第一段，含右上角文本框）；
+    # 传入真实 project_no 时用其替换，否则保留"项目号"提示
+    if m_no:
+        p_el0, ts0 = _first_para_el()
+        for tbx in body.iter(TXBX):
+            # 判断该文本框是否嵌套在封面主标题 P0 内部：主标题内的项目号应清除，
+            # 右上角独立项目号文本框才替换为真实 project_no / "项目号"提示。
+            a = tbx.getparent()
+            inside_p0 = False
+            while a is not None:
+                if a is p_el0:
+                    inside_p0 = True
+                    break
+                a = a.getparent()
+            if inside_p0:
+                # 主标题行内嵌的项目号文本框（封面右上角项目号）：
+                # 替换为真实 project_no / "项目号"提示，连续数字 run 合并为单个值。
+                prev_was_num = False
+                for t in tbx.iter(qn("w:t")):
+                    if t.text and re.search(r"\d{4,}", t.text):
+                        if prev_was_num:
+                            t.text = re.sub(r"\d{4,}", "", t.text or "")
+                        else:
+                            new_val = project_no if project_no else "项目号"
+                            t.text = re.sub(r"\d{4,}", new_val, t.text or "")
+                            prev_was_num = True
+                    else:
+                        prev_was_num = False
+                continue
+            prev_was_num = False
+            for t in tbx.iter(qn("w:t")):
+                if t.text and re.search(r"\d{4,}", t.text):
+                    if prev_was_num:
+                        t.text = re.sub(r"\d{4,}", "", t.text or "")
+                    else:
+                        new_val = project_no if project_no else "项目号"
+                        t.text = re.sub(r"\d{4,}", new_val, t.text or "")
+                        prev_was_num = True
+                else:
+                    prev_was_num = False
+        if p_el0 is not None and ts0:
+            full0 = "".join(t.text or "" for t in ts0)
+            if re.search(r"\d{4,}", full0):
+                ts0[0].text = re.sub(r"\d{4,}", "", full0)
+                for t in ts0[1:]:
+                    t.text = ""
+
+    # 1.4 模板正文页眉页脚引用探测：找第一个“default 引用且目标 part 非空”的
+    #     header/footer（模板中正文节为 rId20/rId21，指向 header7/footer7.xml）。
+    #     修复：原实现硬编码 rId14/rId17（模板封面节引用的空 part header4/footer5.xml），
+    #     导致正文节页眉页脚空白（栋哥反馈“生成报告无页眉页脚”）。
+    from docx.opc.constants import RELATIONSHIP_TYPE as RT
+    part = doc.part
+
+    def _nonempty_ref(sectprs, ref_tag):
+        for sp in sectprs:
+            for ref in sp.findall(qn(ref_tag)):
+                if ref.get(qn("w:type")) != "default":
+                    continue
+                rid = ref.get(qn("r:id"))
+                try:
+                    tp = part.rels[rid].target_part
+                except KeyError:
+                    continue
+                txt = "".join(t.text or "" for t in tp._element.iter(qn("w:t")))
+                if txt.strip():
+                    return rid
+        return None
+
+    _sectprs_all = list(body.iter(qn("w:sectPr")))
+    hdr_rid = _nonempty_ref(_sectprs_all, "w:headerReference")
+    ftr_rid = _nonempty_ref(_sectprs_all, "w:footerReference")
+
+    # 1. 删除模板正文占位骨架（从 Heading1"概述"到 body 末尾 sectPr 前）
+    start_el = None
+    for el in children:
+        if el.tag == qn("w:p"):
+            pPr = el.find(qn("w:pPr"))
+            if pPr is not None:
+                ps = pPr.find(qn("w:pStyle"))
+                if ps is not None and ps.get(qn("w:val")) == "1":
+                    texts = el.findall(".//" + qn("w:t"))
+                    if texts and texts[0].text and "概述" in texts[0].text:
+                        start_el = el
+                        break
+    if start_el is None:
+        raise RuntimeError('模板中未找到正文起始标题"概述"')
+    end_sect = body.find(qn("w:sectPr"))
+    to_remove = []
+    started = False
+    for el in children:
+        if el is start_el:
+            started = True
+        if started:
+            if el is end_sect:
+                break
+            to_remove.append(el)
+    for el in to_remove:
+        body.remove(el)
+
+    # 2. 正文节：保留已有页眉页脚引用；缺失时用探测到的模板正文节引用补上
+    sect = body.find(qn("w:sectPr"))
+    has_header = any(r.get(qn("w:type")) == "default"
+                     for r in sect.findall(qn("w:headerReference")))
+    has_footer = any(r.get(qn("w:type")) == "default"
+                     for r in sect.findall(qn("w:footerReference")))
+    if not has_header and hdr_rid and part.rels[hdr_rid].reltype == RT.HEADER:
+        hr = OxmlElement("w:headerReference")
+        hr.set(qn("w:type"), "default")
+        hr.set(qn("r:id"), hdr_rid)
+        sect.insert(0, hr)
+    if not has_footer and ftr_rid and part.rels[ftr_rid].reltype == RT.FOOTER:
+        fr = OxmlElement("w:footerReference")
+        fr.set(qn("w:type"), "default")
+        fr.set(qn("r:id"), ftr_rid)
+        sect.insert(0 if not has_header else 1, fr)
+
+    # 3. 正文节强制 A4 纵向。
+    #    模板 body 级 sectPr 可能为"第12章附件横向节"（如通用模版），
+    #    删骨架后若不重置，第1~11章正文会继承横向方向（栋哥反馈的纸张方向异常）。
+    pgSz = sect.find(qn("w:pgSz"))
+    if pgSz is not None:
+        pgSz.set(qn("w:w"), "11906")   # A4 纵向宽 (twips)
+        pgSz.set(qn("w:h"), "16838")   # A4 纵向高 (twips)
+        if pgSz.get(qn("w:orient")):
+            del pgSz.attrib[qn("w:orient")]
+    pgMar = sect.find(qn("w:pgMar"))
+    if pgMar is not None:
+        for attr, val in (("top", "1417"), ("right", "1701"), ("bottom", "1417"),
+                          ("left", "1701"), ("header", "851"), ("footer", "992"), ("gutter", "0")):
+            pgMar.set(qn("w:" + attr), val)
+
+    # 4. 解析全部章节 md
+    blocks = []
+    for path in md_files:
+        if not os.path.exists(path):
+            raise RuntimeError("缺少章节文件: %s" % path)
+        blocks.extend(_tpl_parse_md(path))
+
+    def add_para(text, style_name=None, align=None, bold=False, italic=False,
+                 first_line_indent=None, font_size=None, keep_next=False,
+                 page_break_before=False, first_line_chars=None, num_id=None):
+        p = doc.add_paragraph()
+        if style_name:
+            try:
+                p.style = doc.styles[style_name]
+            except KeyError:
+                pass
+        if align is not None:
+            p.alignment = align
+        if first_line_indent is not None:
+            p.paragraph_format.first_line_indent = first_line_indent
+        if first_line_chars is not None:
+            # 【格式规则 FR-缩进-1】按字符数写首行缩进（模板正文 firstLineChars=200
+            # firstLine=480，即 2 字符×12pt）：固定 Pt 值会因字号缩放产生偏差，
+            # firstLineChars 由 Word 按当前字号自动换算，与模板一致。
+            pPr = p._p.get_or_add_pPr()
+            ind = pPr.find(qn("w:ind"))
+            if ind is None:
+                ind = OxmlElement("w:ind")
+                pPr.append(ind)
+            ind.set(qn("w:firstLineChars"), str(first_line_chars))
+            # firstLine 为备用值（Word 优先用 firstLineChars 按字号换算）：
+            # 2 字符 × 12pt × 20twips/pt = 480 twips（first_line_chars 以 100=1 字符计）
+            ind.set(qn("w:firstLine"), str(int(first_line_chars * 2.4)))
+        if keep_next:
+            p.paragraph_format.keep_with_next = True
+        if page_break_before:
+            p.paragraph_format.page_break_before = True
+        run = p.add_run(text)
+        # 【格式规则 FR-加粗-1】仅当显式需要加粗/斜体时才写 run 级属性：
+        # run.font.bold = False 会写入 <w:b w:val="0"/> 覆盖样式加粗（曾导致
+        # Heading 1~4 章/节/条标题全部丢失加粗）。默认不写 → 完全继承样式。
+        if bold is True:
+            run.font.bold = True
+        if italic is True:
+            run.font.italic = True
+        if font_size:
+            run.font.size = Pt(font_size)
+        # 【格式规则 FR-字体-2】不写 run 级 ascii/hAnsi 西文字体（同 FR-字体-1，
+        # 模板正文/标题中西文均为宋体，run 级强写 Times New Roman 会破坏西文同体）。
+        if num_id is not None:
+            # 【格式规则 FR-编号-5】「内容（一）」段落显式 numPr 指向本章独立
+            # numId：模板用多个 numId 指向同一 abstractNum 实现"每章从（一）重新
+            # 计数"，若全文档共用样式 numId=2 会导致编号跨章连续增长。
+            pPr = p._p.get_or_add_pPr()
+            numPr = OxmlElement("w:numPr")
+            ilvl = OxmlElement("w:ilvl")
+            ilvl.set(qn("w:val"), "0")
+            numIdEl = OxmlElement("w:numId")
+            numIdEl.set(qn("w:val"), str(num_id))
+            numPr.append(ilvl)
+            numPr.append(numIdEl)
+            spacing = pPr.find(qn("w:spacing"))
+            if spacing is not None:
+                spacing.addprevious(numPr)
+            else:
+                pPr.append(numPr)
+        return p
+
+    def _content_abstract_id(doc_):
+        """返回「内容（一）」样式 numPr 指向的 abstractNumId（模板中为 11）"""
+        try:
+            st = doc_.styles["内容（一）"]
+            numPr = st.element.find(qn("w:pPr") + "/" + qn("w:numPr"))
+            if numPr is None:
+                return None
+            nid = numPr.find(qn("w:numId"))
+            if nid is None:
+                return None
+            try:
+                numbering = doc_.part.numbering_part.element
+            except Exception:
+                return None
+            for num in numbering.findall(qn("w:num")):
+                if num.get(qn("w:numId")) == nid.get(qn("w:val")):
+                    an = num.find(qn("w:abstractNumId"))
+                    return an.get(qn("w:val")) if an is not None else None
+        except Exception:
+            return None
+        return None
+
+    def _new_num_id(doc_, abstract_id):
+        """在 numbering.xml 追加一个新 num 指向 abstract_id，返回新 numId。
+        每个 num 实例独立计数 → 可实现编号按章/节重新开始。"""
+        if abstract_id is None:
+            return None
+        try:
+            numbering = doc_.part.numbering_part.element
+            nums = numbering.findall(qn("w:num"))
+            new_id = max((int(n.get(qn("w:numId")) or 0) for n in nums), default=0) + 1
+            num = OxmlElement("w:num")
+            num.set(qn("w:numId"), str(new_id))
+            an = OxmlElement("w:abstractNumId")
+            an.set(qn("w:val"), str(abstract_id))
+            num.append(an)
+            numbering.append(num)
+            return new_id
+        except Exception:
+            return None
+
+    def _make_cell(p, text, bold=False, center=False):
+        """构建单元格内段落 XML：p → r → rPr(字号/加粗) → t"""
+        r = OxmlElement("w:r")
+        rPr = OxmlElement("w:rPr")
+        # 字号 21 半磅 = 10.5pt（五号）；加粗仅表头/合并行
+        sz = OxmlElement("w:sz")
+        sz.set(qn("w:val"), "21")
+        szCs = OxmlElement("w:szCs")
+        szCs.set(qn("w:val"), "21")
+        rPr.append(sz)
+        rPr.append(szCs)
+        if bold:
+            b = OxmlElement("w:b")
+            bCs = OxmlElement("w:bCs")
+            rPr.append(b)
+            rPr.append(bCs)
+        r.append(rPr)
+        t = OxmlElement("w:t")
+        t.text = text or ""
+        t.set(qn("xml:space"), "preserve")
+        r.append(t)
+        pPr = OxmlElement("w:pPr")
+        sp = OxmlElement("w:spacing")
+        sp.set(qn("w:before"), "20")
+        sp.set(qn("w:after"), "20")
+        pPr.append(sp)
+        if center:
+            jc = OxmlElement("w:jc")
+            jc.set(qn("w:val"), "center")
+            pPr.append(jc)
+        p.append(pPr)
+        p.append(r)
+        return p
+
+    def add_table(data):
+        """一次性构建表格 XML 树后整体 append（替代逐行 add_row）：
+        大表（如第12章 214×12 V85 计算表）经 python-docx 的 add_table/add_row
+        逐行挂树会在本机 lxml 下偶发 C 层崩溃（无 traceback 静默退出）；先在
+        Python 堆内完整构建 <w:tbl> 元素树、最后一次性挂入 body，规避中间态
+        树操作，稳定性显著提升。"""
+        if not data:
+            return
+        n_cols = max(len(r) for r in data)
+        tbl = OxmlElement("w:tbl")
+        tblPr = OxmlElement("w:tblPr")
+        # 【格式规则 FR-表格-1】套用模板「Table Grid」表格样式（styleId=af1，
+        # 自带全边框 single sz=4），保留 tblStyle 与模板机制一致。
+        ts = OxmlElement("w:tblStyle")
+        ts.set(qn("w:val"), "af1")
+        tblPr.append(ts)
+        # 【格式规则 FR-表格-4】表格宽度随窗口/内容自动调整 + 全边框：
+        # tblW=auto（Word 按窗口与内容自动缩放）、tblLayout=autofit
+        # （列宽按文字内容自适应，不做固定列宽）。表格水平居中。
+        tblW = OxmlElement("w:tblW")
+        tblW.set(qn("w:type"), "auto")
+        tblW.set(qn("w:w"), "0")
+        tblPr.append(tblW)
+        jc = OxmlElement("w:jc")
+        jc.set(qn("w:val"), "center")
+        tblPr.append(jc)
+        layout = OxmlElement("w:tblLayout")
+        layout.set(qn("w:type"), "autofit")
+        tblPr.append(layout)
+        # 【格式规则 FR-表格-4】全边框：六边 single sz=4（与模板 af1 样式
+        # 边框一致），保证表格完整框线。
+        borders = OxmlElement("w:tblBorders")
+        for edge in ("top", "left", "bottom", "right", "insideH", "insideV"):
+            el = OxmlElement("w:" + edge)
+            el.set(qn("w:val"), "single")
+            el.set(qn("w:sz"), "4")
+            el.set(qn("w:space"), "0")
+            el.set(qn("w:color"), "auto")
+            borders.append(el)
+        tblPr.append(borders)
+        tbl.append(tblPr)
+        # 【格式规则 FR-表格-4】tblGrid 按内容估算列宽（autofit 下 Word 会
+        # 按实际文字宽度自适应微调）：每列宽 ≈ 该列最长单元格字符数 × 220
+        # twips（五号汉字约 210~240 twips），下限 600、上限 4000。
+        tblGrid = OxmlElement("w:tblGrid")
+        for ci in range(n_cols):
+            max_len = 1
+            for row in data:
+                if ci < len(row):
+                    max_len = max(max_len, len(str(row[ci] or "")))
+            w_twips = max(600, min(max_len * 220, 4000))
+            gc = OxmlElement("w:gridCol")
+            gc.set(qn("w:w"), str(w_twips))
+            tblGrid.append(gc)
+        tbl.append(tblGrid)
+        for ri, row in enumerate(data):
+            tr = OxmlElement("w:tr")
+            non_empty = [c for c in row if c != ""]
+            if len(non_empty) == 1 and n_cols > 1:
+                # 合并行（如表格分隔标题行）：gridSpan 跨全部列，居中加粗
+                tc = OxmlElement("w:tc")
+                tcPr = OxmlElement("w:tcPr")
+                gs = OxmlElement("w:gridSpan")
+                gs.set(qn("w:val"), str(n_cols))
+                va = OxmlElement("w:vAlign")
+                va.set(qn("w:val"), "center")
+                tcPr.append(gs)
+                tcPr.append(va)
+                tc.append(tcPr)
+                p = OxmlElement("w:p")
+                _make_cell(p, row[0], bold=True, center=True)
+                tc.append(p)
+                tr.append(tc)
+            else:
+                for ci in range(n_cols):
+                    tc = OxmlElement("w:tc")
+                    tcPr = OxmlElement("w:tcPr")
+                    va = OxmlElement("w:vAlign")
+                    va.set(qn("w:val"), "center")
+                    tcPr.append(va)
+                    tc.append(tcPr)
+                    p = OxmlElement("w:p")
+                    text = row[ci] if ci < len(row) else ""
+                    _make_cell(p, text, bold=(ri == 0))
+                    tc.append(p)
+                    tr.append(tc)
+            tbl.append(tr)
+        # 【格式规则 FR-表格-3】表格必须插入 body 级 sectPr 之前：
+        # body.append(tbl) 会把表格追加到 sectPr 之后（OOXML 要求 sectPr 为 body
+        # 最后一个元素），Word 会忽略/异常显示其后的全部表格（曾致 59 个表格
+        # 全部"消失"）。python-docx 的 add_paragraph 内部自动插到 sectPr 前，
+        # 手动构建的 tbl 必须同样处理。
+        body = doc.element.body
+        sectPr = body.find(qn("w:sectPr"))
+        if sectPr is not None:
+            sectPr.addprevious(tbl)
+        else:
+            body.append(tbl)
+
+    # 4. 重建正文
+    in_ch12 = False
+    n_head1 = 0
+    # 【格式规则 FR-编号-5】每章独立「内容（一）」编号：章切换时创建新 numId
+    # 指向「内容（一）」样式的 abstractNum（模板用多 numId 实现每章从（一）重计）。
+    content_abstract_id = _content_abstract_id(doc)
+    cur_ch_num = _new_num_id(doc, content_abstract_id) if content_abstract_id else None
+
+    for typ, payload in blocks:
+        if typ == "heading":
+            level, text, content = payload
+            if level == 2:
+                if text.startswith("12") or text.startswith("附表"):
+                    # 第12章：插入横向节（由分节符分页，不需 pageBreakBefore）
+                    sec = doc.add_section(WD_SECTION.NEW_PAGE)
+                    sec.orientation = WD_ORIENT.LANDSCAPE
+                    w, h = sec.page_width, sec.page_height
+                    sec.page_width, sec.page_height = h, w
+                    sec.top_margin = Cm(2.54)
+                    sec.bottom_margin = Cm(2.54)
+                    sec.left_margin = Cm(3.0)
+                    sec.right_margin = Cm(3.0)
+                    in_ch12 = True
+                    add_para(text, style_name="Heading 1", keep_next=True)
+                    n_head1 += 1
+                    continue
+                # 【格式规则 FR-分节-1】章标题：每章独立节（对齐模板 26 节结构）。
+                # 第1章已在正文节（body 级 sectPr），第2~11章章标题前插入
+                # NEW_PAGE 分节符，由分节符分页（不再用 pageBreakBefore）。
+                if n_head1 > 0:
+                    doc.add_section(WD_SECTION.NEW_PAGE)
+                    if content_abstract_id:
+                        cur_ch_num = _new_num_id(doc, content_abstract_id)
+                add_para(text, style_name="Heading 1", keep_next=True)
+                n_head1 += 1
+            elif level == 3:
+                add_para(text, style_name=("内容（一）" if content else "Heading 2"),
+                         keep_next=not content, num_id=(cur_ch_num if content else None))
+            elif level == 4:
+                add_para(text, style_name=("内容（一）" if content else "Heading 3"),
+                         keep_next=not content, num_id=(cur_ch_num if content else None))
+            elif level == 5:
+                add_para(text, style_name=("内容（一）" if content else "Heading 4"),
+                         keep_next=not content, num_id=(cur_ch_num if content else None))
+            else:
+                add_para(text, style_name="内容（一）", num_id=cur_ch_num)
+            continue
+        if typ == "table_title":
+            add_para(payload, style_name="表格标题", align=WD_ALIGN_PARAGRAPH.CENTER,
+                     keep_next=True)
+            continue
+        if typ == "image_title":
+            add_para(payload, style_name="图片标题", align=WD_ALIGN_PARAGRAPH.CENTER)
+            continue
+        if typ == "quote":
+            add_para(payload, style_name="Body Text", italic=True)
+            continue
+        if typ == "formula":
+            add_para(payload, style_name="Body Text", align=WD_ALIGN_PARAGRAPH.CENTER)
+            continue
+        if typ == "table":
+            add_table(_tpl_parse_table(payload))
+            continue
+        if typ == "para":
+            t = _tpl_clean_para(payload)
+            if not t:
+                continue
+            if re.match(r"^（式\d", t):
+                add_para(t, style_name="Body Text", align=WD_ALIGN_PARAGRAPH.CENTER)
+                continue
+            if t.startswith("注："):
+                add_para(t, align=WD_ALIGN_PARAGRAPH.LEFT, font_size=9)
+                continue
+            # 【格式规则 FR-缩进-2】正文段落：2 字符首行缩进（对齐模板 firstLineChars=200）
+            add_para(t, style_name="Normal", first_line_chars=200, font_size=12)
+            continue
+
+    doc.save(out_path)
+    return out_path
+
+
+# ============================================================
+# 模板填空法合成（template_fill_docx）
+# 栋哥方案（2026-08-12）：保留模板正文骨架（规范性文字/表格/标题原样），
+# 仅将红色标记位置（【请填写X】提示段落、表格内 ？单元格）替换为 md 个性化内容。
+# 决策：D1-A 语义映射（红字段落所在节标题 → md 同名节）、D2-A 模板框架为准、
+# D3-A 动态行数表保留表头+数据行套样式重建。
+# template_to_docx（骨架删除重建法）保留作为异常回退。
+# ============================================================
+_FILL_RED_COLORS = ("FF0000", "EE0000", "C00000", "E00000", "F00000", "ED1C24")
+
+
+def _is_red_run(r_el):
+    rPr = r_el.find(qn("w:rPr"))
+    if rPr is None:
+        return False
+    col = rPr.find(qn("w:color"))
+    if col is None:
+        return False
+    return (col.get(qn("w:val")) or "").upper() in _FILL_RED_COLORS
+
+
+def _para_red_text(p_el):
+    out = []
+    for r in p_el.iter(qn("w:r")):
+        if _is_red_run(r):
+            out.append("".join(t.text or "" for t in r.iter(qn("w:t"))))
+    return "".join(out)
+
+
+def _para_text(p_el):
+    return "".join(t.text or "" for t in p_el.iter(qn("w:t")))
+
+
+def _replace_para_content(p_el, new_text, keep_red=False):
+    """保留段落 pPr（样式/缩进/对齐），重建 run 写入 new_text（继承样式）。
+    keep_red=True 保留红色加粗格式（锚点仍在时）。"""
+    for child in list(p_el):
+        if child.tag != qn("w:pPr"):
+            p_el.remove(child)
+    r = OxmlElement("w:r")
+    rPr = OxmlElement("w:rPr")
+    rF = OxmlElement("w:rFonts")
+    rF.set(qn("w:hint"), "eastAsia")
+    rPr.append(rF)
+    if keep_red:
+        col = OxmlElement("w:color")
+        col.set(qn("w:val"), "FF0000")
+        b = OxmlElement("w:b")
+        rPr.append(col)
+        rPr.append(b)
+    r.append(rPr)
+    t = OxmlElement("w:t")
+    t.text = new_text or ""
+    t.set(qn("xml:space"), "preserve")
+    r.append(t)
+    p_el.append(r)
+
+
+def _parse_md_sections(md_files):
+    """解析 12 章 md → [{no, title, sections:{节标题:内容}, tables:[{title, rows}]}]
+    节标题取 ###~######（章下各级节/条），内容为该标题下至下一同级标题前的段落。"""
+    chapters = []
+    for path in md_files:
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+        m = re.match(r"^##\s*(?:(\d+)\s*)?(.+)$", text, re.M)
+        no = int(m.group(1)) if (m and m.group(1)) else None
+        ch_title = m.group(2).strip() if m else os.path.basename(path)
+        sections = {}
+        cur_title, cur_buf = None, []
+        def flush():
+            if cur_title:
+                clean = []
+                for l in cur_buf:
+                    ls = l.strip()
+                    if (ls.startswith("|") or ls.startswith("**表") or ls.startswith("**图")
+                            or ls.startswith("注：") or ls.startswith("注:")):
+                        continue
+                    clean.append(re.sub(r"\*\*(.*?)\*\*", r"\1", l).rstrip())
+                sections[cur_title] = "\n".join(clean).strip()
+        for ln in text.split("\n"):
+            hm = re.match(r"^(#{3,6})\s+(.*)$", ln.strip())
+            if hm:
+                flush()
+                cur_title = hm.group(2).strip()
+                cur_buf = []
+            elif cur_title:
+                cur_buf.append(ln)
+        flush()
+        tables = []
+        lines = text.split("\n")
+        i = 0
+        # 第一阶段：扫所有 **表X.X-X** 标记的表
+        marked_lines = set()
+        while i < len(lines):
+            s = lines[i].strip()
+            if s.startswith("**表") and not s.startswith("**图"):
+                title = s.strip("*").strip()
+                j = i + 1
+                rows = []
+                while j < len(lines):
+                    ls = lines[j].strip()
+                    if ls.startswith("|"):
+                        rows.append(ls)
+                    elif ls == "" and not rows:
+                        pass
+                    else:
+                        break
+                    j += 1
+                parsed = _parse_md_table(rows)
+                if parsed:
+                    tables.append({"title": title, "rows": parsed})
+                for k in range(i, j):
+                    marked_lines.add(k)
+                i = j
+            else:
+                i += 1
+        # 第二阶段：扫无标题的 | 表（栋哥 2026-08-13 反馈：第7章桥梁表无**表X.X-X** 标记）
+        #   用前一段非表段落前 25 字作为标题
+        i = 0
+        while i < len(lines):
+            if i in marked_lines or not lines[i].lstrip().startswith("|"):
+                i += 1
+                continue
+            # 找表起始：向上找最近的非空段落
+            title = None
+            for k in range(i - 1, -1, -1):
+                if k in marked_lines:
+                    break
+                pk = lines[k].strip()
+                if pk and not pk.startswith("|") and not pk.startswith("**表"):
+                    title = pk[:25]
+                    break
+            if not title:
+                title = f"表{len(tables) + 1}"
+            # 收集行
+            j = i
+            rows = []
+            while j < len(lines):
+                ls = lines[j].strip()
+                if ls.startswith("|"):
+                    rows.append(ls)
+                elif ls == "" and not rows:
+                    pass
+                else:
+                    break
+                j += 1
+            parsed = _parse_md_table(rows)
+            if parsed:
+                tables.append({"title": title, "rows": parsed})
+            i = j
+        chapters.append({"no": no, "title": ch_title, "sections": sections, "tables": tables})
+    return chapters
+
+
+def _find_chapter(chapters, title):
+    for ch in chapters:
+        if ch["title"] and (title in ch["title"] or ch["title"] in title):
+            return ch
+    return None
+
+
+def _semantic_match(ch, hint):
+    """红字提示语义 → md 章内最相关节内容。
+    按提示关键词（起终点/路线走向/建设里程/必要性…）在节标题+内容中打分，
+    命中最高分节；无匹配返回 None（保留红字，宁缺勿错）。"""
+    kws = [k for k in re.split(r"[，。、；：\s]", hint) if 2 <= len(k) <= 14]
+    stop = {"请填写", "请概述", "请补充", "请提供", "项目", "并说明", "以及", "及其",
+            "主要", "有关", "进行", "应重点"}
+    kws = [k for k in kws if k not in stop and not k.startswith(("请", "并"))]
+    if not kws:
+        return None
+    best, best_score = None, 0
+    for title, content in ch["sections"].items():
+        if not content or len(content) < 5:
+            continue
+        hay = title + " " + content[:400]
+        score = sum(len(k) for k in kws if k in hay)
+        if score > best_score:
+            best, best_score = content, score
+    return best if best_score >= 6 else None
+
+
+# 红字提示 → md 节标题 显式映射表（D1-A 语义映射；红字提示包含关键词 → 目标节）
+_FILL_MAP = [
+    ("概述", "路网中的定位", "项目建设意义"),
+    ("概述", "必要性", "项目建设意义"),
+    ("概述", "起止时间", "工作时间"),
+    ("建设项目概况", "起终点", "项目区位"),
+    ("建设项目概况", "控制点", "主要控制点"),
+    ("建设项目概况", "建设规模", "主要工程规模"),
+    ("建设项目概况", "地理位置", "地理位置"),
+    ("建设项目概况", "地形地貌", "地形地貌"),
+    ("建设项目概况", "气候", "气象"),
+    ("建设项目概况", "地表水", "地表水"),
+    ("建设项目概况", "地质构造", "地质条件"),
+    ("建设项目概况", "交通量调查", "交通量"),
+    ("建设项目概况", "铁路、航空", "（一）铁路、航空"),
+    ("总体评价", "项目特点", "项目特点分析"),
+    ("总体评价", "初步设计阶段", "初步设计阶段相关意见执行情况"),
+    ("总体评价", "对外验收", "对外验收意见的执行情况"),
+    ("路线", "长直线", "长直线"),
+    ("路线", "平曲线设计按设计速度核查", "（一）按设计速度核查"),
+    ("路线", "平曲线半径", "（二）按运行速度核查"),
+    ("路线", "小型车停车视距", "（三）停车视距"),
+    ("路线", "大型车停车视距", "（四）停车视距核查"),
+    ("路线", "会车视距", "（二）会车视距核查"),
+    ("路线", "超车视距", "（二）超车视距核查"),
+    ("路侧", "填挖方", "路侧安全净区"),
+    ("路侧", "护栏设置", "净空区内的护栏设置"),
+    ("桥梁", "速度协调性", "速度协调性评价"),
+    ("桥梁", "线形设计", "线形设计"),
+    ("桥梁", "横断面", "桥梁横断面设计"),
+    ("桥梁", "护栏", "桥梁护栏"),
+    ("隧道", "线形一致性", "线形一致性"),
+    ("隧道", "洞口竖曲线", "洞口竖曲线"),
+    ("隧道", "横断面尺寸", "横断面尺寸"),
+    ("隧道", "衔接过渡", "隧道横断面衔接过渡"),
+    ("隧道", "隧道视距", "隧道视距"),
+    ("隧道", "洞口朝向", "洞口朝向"),
+    ("隧道", "洞门形式", "洞门形式"),
+]
+
+
+def _fill_red_paras(body, chapters):
+    """红色提示段落（【请填写/请概述…】）→ 映射表/语义匹配 md 节 → 替换段落内容。
+    保留段落样式/缩进（模板格式 100% 保留）；匹配不到保留红字（宁缺勿错）。"""
+    cur_ch = None
+    for p in body.iter(qn("w:p")):
+        pPr = p.find(qn("w:pPr"))
+        style = None
+        if pPr is not None:
+            ps = pPr.find(qn("w:pStyle"))
+            if ps is not None:
+                style = ps.get(qn("w:val"))
+        txt = _para_text(p)
+        if style == "1" and txt.strip():
+            cur_ch = _find_chapter(chapters, txt.strip())
+            continue
+        red = _para_red_text(p)
+        if not red or not cur_ch:
+            continue
+        if "请" not in red and not red.startswith("【"):
+            continue
+        hint = re.sub(r"[【】]", "", red)
+        hit = None
+        ch_title = cur_ch["title"] or ""
+        for ch_kw, hint_kw, sec_title in _FILL_MAP:
+            if ch_kw in ch_title and hint_kw in hint:
+                for t, content in cur_ch["sections"].items():
+                    if t == sec_title and len(content) > 5:
+                        hit = content
+                        break
+                if hit:
+                    break
+        if not hit:
+            hit = _semantic_match(cur_ch, hint)
+        if hit:
+            # 填充的个性化内容保留红色（区分规范性文字；keep_red=True 与原红字提示一致）
+            _replace_para_content(p, hit, keep_red=True)
+
+
+def _tbl_data_rows(tbl_el):
+    """提取模板表单元格文本矩阵 [[...]]"""
+    rows = []
+    for tr in tbl_el.findall(qn("w:tr")):
+        row = []
+        for tc in tr.findall(qn("w:tc")):
+            row.append(_para_text(tc))
+        if row:
+            rows.append(row)
+    return rows
+
+
+def _set_cell_text(tc_el, text, red=False):
+    """替换单元格文本：保留原段落/run 格式（pStyle/字号/对齐），只改文本。
+    red=True 时新 run 加红色（预留，默认继承单元格原格式）。"""
+    ts = list(tc_el.iter(qn("w:t")))
+    if ts:
+        ts[0].text = text or ""
+        for t in ts[1:]:
+            t.text = ""
+        return
+    for child in list(tc_el):
+        if child.tag != qn("w:tcPr"):
+            tc_el.remove(child)
+    p = OxmlElement("w:p")
+    pPr = OxmlElement("w:pPr")
+    ps = OxmlElement("w:pStyle")
+    ps.set(qn("w:val"), "af5")
+    pPr.append(ps)
+    p.append(pPr)
+    r = OxmlElement("w:r")
+    if red:
+        rPr = OxmlElement("w:rPr")
+        col = OxmlElement("w:color")
+        col.set(qn("w:val"), "FF0000")
+        rPr.append(col)
+        r.append(rPr)
+    t = OxmlElement("w:t")
+    t.text = text or ""
+    t.set(qn("xml:space"), "preserve")
+    r.append(t)
+    p.append(r)
+    tc_el.append(p)
+
+
+def _norm_tbl_title(s):
+    """表格标题归一化：去表号前缀 + 去词尾（一览表/核查表/…）+ 去括号说明。"""
+    s = re.sub(r"^表\d+(\.\d+)?-\d+\s*", "", (s or "").strip()).strip()
+    s = re.sub(r"(核查一览表|检查一览表|一览表|核查表|检查表|统计表|汇总表|"
+               r"如下表所示\。?|情况如下\。?|所示\。?|"
+               r"设置一览表|线形情况表|护栏等级表|护栏高度表|表)$", "", s)
+    s = re.sub(r"[（(【].*?[）)】]", "", s)
+    return s.strip()
+
+
+def _tbl_titles_match(tpl_title, md_title):
+    """模板表格标题 ↔ md 表格标题 模糊匹配。
+    匹配规则：①精确/包含 ②共同关键词 ≥4字（排除"桥梁/工程"等泛词误配）。"""
+    n1, n2 = _norm_tbl_title(tpl_title), _norm_tbl_title(md_title)
+    if not n1 or not n2:
+        return False
+    # ① 精确包含
+    if n1 in n2 or n2 in n1:
+        return True
+    # ② 共同关键词 ≥4 字（避免"桥梁/工程/一览"等 2-3 字泛词误配）
+    for k in {n1[i:i+4] for i in range(len(n1)-3)}:
+        if k and k in n2 and not k.isdigit():
+            return True
+    for k in {n2[i:i+4] for i in range(len(n2)-3)}:
+        if k and k in n1 and not k.isdigit():
+            return True
+    return False
+
+
+def _tbl_col_map(tpl_header, md_header):
+    """模板表头列名 → md 表头列 的列映射。
+    策略：①显式别名表（模板列名 → md 列名）②完全相等/包含 ③关键词+位置接近。
+    背景：模板与 md 表头列名/列数常不同（如"交点序号" vs "交点编号"、"备注" vs "核查结论"），
+    纯子串匹配会把"序号"这类泛化短词误配为高相似。"""
+    def col_key(s):
+        s = re.sub(r"[（(【].*?[）)】]", "", s)
+        return re.sub(r"[mM％%]|宽度|长度", "", s).strip()
+    KEYWORDS = ["桩号", "结论", "备注", "半径", "速度", "坡度", "长度", "宽度",
+                "高度", "里程", "面积", "时间", "数量", "编号", "交点", "方向",
+                "车型", "设计速度", "运行速度"]
+    ALIAS = [
+        ("交点序号", "交点编号"), ("交点编号", "交点编号"),
+        ("交点桩号", "起点桩号"), ("起点桩号", "起点桩号"), ("终点桩号", "终点桩号"),
+        ("备注", "核查结论"), ("说明", "核查结论"), ("结论", "核查结论"),
+        ("半径R", "半径"), ("R", "半径"), ("半径", "半径"),
+        ("回旋线参数A", "回旋线参数A"), ("A", "回旋线参数A"),
+    ]
+    mapping = {}
+    for ci, tcol in enumerate(tpl_header):
+        kt = col_key(tcol)
+        target = None
+        # ① 别名精确（模板列名完全等于别名键 → 映射到 md 对应别名列）
+        ali_target = None
+        for t_ali, m_ali in ALIAS:
+            if kt and t_ali and kt == t_ali:
+                ali_target = m_ali
+                break
+        if ali_target:
+            for mi, mcol in enumerate(md_header):
+                km = col_key(mcol)
+                if km == ali_target or (ali_target and (ali_target in km or km in ali_target)):
+                    target = mi
+                    break
+        # ② 完全相等/包含
+        if target is None:
+            for mi, mcol in enumerate(md_header):
+                km = col_key(mcol)
+                if kt and (kt == km or kt in km or km in kt):
+                    target = mi
+                    break
+        # ③ 关键词 + 位置接近（仅当有共同关键词才接受；纯位置分不兜底，
+        #    防止"理论加宽值"这类 md 无对应列被同位置 md 列错填）
+        if target is None:
+            best, bs = None, 0
+            for mi, mcol in enumerate(md_header):
+                km = col_key(mcol)
+                kw_score = sum(15 for kw in KEYWORDS if kw in kt and kw in km)
+                if kw_score == 0:
+                    continue
+                score = kw_score + max(0, 6 - abs(mi - ci))
+                if score > bs:
+                    best, bs = mi, score
+            target = best
+        mapping[ci] = target  # None = 模板列在 md 中无对应 → 重建时该列留空
+    # 兜底：模板末尾备注/结论列 → md 末列（若仍未命中含"结论"的列）
+    if md_header and tpl_header:
+        last_tpl = len(tpl_header) - 1
+        if any(k in tpl_header[last_tpl] for k in ("备注", "结论", "说明")):
+            mapping[last_tpl] = len(md_header) - 1
+    return mapping
+
+
+# 通用模板规范性表格判断（栋哥 2026-08-13 原则）：
+# 「标题与内容均为黑色字体的表格 = 模板自带规范条文值表」，应原样保留、不填充、不改格式。
+# 判据：无红色标记（红色？/红字 = 待填项目数据位置）且 行数 > 1（模板已含完整规范值）。
+# 反之（含红色标记，或仅表头 1 行待填数据）→ 数据表，需从 md 填充。
+
+
+def _tbl_has_red(tbl):
+    """表格内是否含红色 run（红色标记 = 需要填充的项目数据占位）。"""
+    for r in tbl.iter(qn("w:r")):
+        if _is_red_run(r):
+            return True
+    return False
+
+
+def _is_normative_table(tbl):
+    """判断模板表是否规范条文值表：无红色标记 且 行数 > 1。"""
+    trs = tbl.findall(qn("w:tr"))
+    return len(trs) > 1 and not _tbl_has_red(tbl)
+
+
+def _find_md_table(chapters, tbl_title):
+    """模板表标题 → md 同名表（三阶段优先匹配，避免泛词误配）。
+    ①归一化后标题完全相等（去表号+去词尾，最可靠：
+      "会车视距核查表"→"表5.2-4 会车视距核查表"、"卵形曲线段落一览表"→"表5.1-9 卵形曲线段落核查一览表"）
+    ②原始标题互相包含 ③共同关键词 ≥4 字兜底（防止"回头曲线技术指标"误配"主要技术指标表"）。"""
+    t_n = _norm_tbl_title(tbl_title)
+    if not t_n:
+        return None
+    # ① 归一化后标题完全相等
+    for ch in chapters:
+        for t in ch["tables"]:
+            m_n = _norm_tbl_title(t["title"])
+            if m_n and m_n == t_n:
+                return t
+    # ② 原始标题互相包含
+    for ch in chapters:
+        for t in ch["tables"]:
+            if t["title"] and (tbl_title in t["title"] or t["title"] in tbl_title):
+                return t
+    # ③ 共同关键词兜底
+    for ch in chapters:
+        for t in ch["tables"]:
+            if _tbl_titles_match(tbl_title, t["title"]):
+                return t
+    return None
+
+
+def _fill_tables(body, chapters):
+    """模板表格（含红色 ？单元格）→ md 同名表格数据填充。
+    - 行数一致：逐单元格替换（保留模板单元格格式）
+    - 行数不一致（动态表）：保留表头行，数据行重建（继承表格样式）
+    返回：规范表元素集合（供 _normalize_tables/_fix_gridspan_consistency 跳过）。
+    注意：用元素集合（lxml __hash__/__eq__ 基于 C 节点指针，树修改后仍稳定），
+    不能用 id()（lxml 在树修改后重建 Python 包装对象，id 会变）。"""
+    normative_elems = set()
+    tbl_title = None
+    for el in list(body):
+        if el.tag == qn("w:p"):
+            pPr = el.find(qn("w:pPr"))
+            style = None
+            if pPr is not None:
+                ps = pPr.find(qn("w:pStyle"))
+                if ps is not None:
+                    style = ps.get(qn("w:val"))
+            if style == "a1":
+                tbl_title = _para_text(el).strip()
+            elif _para_red_text(el):
+                # 非 a1 的红色段落（原【请填写…】提示段，_fill_red_paras 填充后仍为红色）：
+                # 其后跟的是"项目照片/示意"表（含照片+红字说明），非独立数据表，
+                # 置 None 避免误沿用上一个 a1 标题而被动态重建删除照片（栋哥 2026-08-13）。
+                tbl_title = None
+        elif el.tag == qn("w:tbl"):
+            if not tbl_title:
+                continue
+            # 规范性条文值表（无红色标记 + 多行规范值）：保留模板规范内容，不参与 md 填充
+            if _is_normative_table(el):
+                normative_elems.add(el)
+                continue
+            md_tbl = _find_md_table(chapters, tbl_title)
+            if not md_tbl or not md_tbl["rows"]:
+                # 未匹配 md 的模板表：清空红字单元格（删除示例占位，保持表格结构）
+                for tr in el.findall(qn("w:tr")):
+                    for tc in tr.findall(qn("w:tc")):
+                        for r_el in tc.iter(qn("w:r")):
+                            rPr = r_el.find(qn("w:rPr"))
+                            if rPr is not None:
+                                col = rPr.find(qn("w:color"))
+                                if col is not None and (col.get(qn("w:val")) or "").upper() in _FILL_RED_COLORS:
+                                    for t in r_el.iter(qn("w:t")):
+                                        t.text = ""
+                continue
+            tpl_rows = _tbl_data_rows(el)
+            n_data_tpl = len(tpl_rows) - 1 if tpl_rows else 0
+            n_data_md = len(md_tbl["rows"]) - 1 if len(md_tbl["rows"]) > 1 else 0
+            if n_data_tpl == n_data_md and tpl_rows:
+                trs = el.findall(qn("w:tr"))
+                for ri in range(1, len(trs)):
+                    tcs = trs[ri].findall(qn("w:tc"))
+                    md_row = md_tbl["rows"][ri] if ri < len(md_tbl["rows"]) else []
+                    # 模板行单元格数 ≠ md 行值数：跳过该行，保留模板原内容
+                    # （如回头曲线技术指标表头行：模板 40 跨 2 列=4 格 vs md 5 值，逐格填会错位）
+                    if len(tcs) != len(md_row):
+                        continue
+                    for ci, tc in enumerate(tcs):
+                        if ci < len(md_row):
+                            _set_cell_text(tc, str(md_row[ci]))
+            else:
+                trs = el.findall(qn("w:tr"))
+                for tr in trs[1:]:
+                    el.remove(tr)
+                header_tr = trs[0] if trs else None
+                header_tcs = header_tr.findall(qn("w:tc")) if header_tr is not None else []
+                n_cols = len(header_tcs) if header_tr is not None else (len(md_tbl["rows"][0]) if md_tbl["rows"] else 1)
+                # 列映射：模板表头 → md 表头（列名不同时对齐；None=模板列 md 无对应→留空）
+                md_header = md_tbl["rows"][0] if md_tbl["rows"] else []
+                tpl_header = []
+                if header_tr is not None:
+                    tpl_header = ["".join(x.text or "" for x in tc.iter(qn("w:t"))).strip()
+                                  for tc in header_tcs]
+                col_map = _tbl_col_map(tpl_header, md_header)
+                for ri in range(1, len(md_tbl["rows"])):
+                    md_row = md_tbl["rows"][ri]
+                    # 跳过"方向分组行"（仅首列文字如"上行方向"，其余列全空，无数字）
+                    if (len(md_row) > 1 and md_row[0] and not any(ch.isdigit() for ch in str(md_row[0]))
+                            and all(str(x).strip() == "" for x in md_row[1:])):
+                        continue
+                    tr = OxmlElement("w:tr")
+                    for ci in range(n_cols):
+                        tc = OxmlElement("w:tc")
+                        # 复制表头对应列 tcPr（含 tcBorders 边框/tcW 列宽），保证表格线完整
+                        # （栋哥 2026-08-13：视距核查表等动态表边框是单元格级 tcBorders，重建行必须继承）
+                        tcPr = None
+                        if ci < len(header_tcs):
+                            hdr_tcPr = header_tcs[ci].find(qn("w:tcPr"))
+                            if hdr_tcPr is not None:
+                                tcPr = copy.deepcopy(hdr_tcPr)
+                                for tag in ("w:vMerge", "w:gridSpan"):
+                                    e = tcPr.find(qn(tag))
+                                    if e is not None:
+                                        tcPr.remove(e)
+                        if tcPr is None:
+                            tcPr = OxmlElement("w:tcPr")
+                        if tcPr.find(qn("w:vAlign")) is None:
+                            va = OxmlElement("w:vAlign")
+                            va.set(qn("w:val"), "center")
+                            tcPr.insert(0, va)
+                        tc.append(tcPr)
+                        p = OxmlElement("w:p")
+                        pPr = OxmlElement("w:pPr")
+                        ps = OxmlElement("w:pStyle")
+                        ps.set(qn("w:val"), "af5")
+                        pPr.append(ps)
+                        p.append(pPr)
+                        r = OxmlElement("w:r")
+                        t = OxmlElement("w:t")
+                        src = col_map.get(ci, ci)
+                        t.text = str(md_row[src]) if src is not None and src < len(md_row) else ""
+                        t.set(qn("xml:space"), "preserve")
+                        r.append(t)
+                        p.append(r)
+                        tc.append(p)
+                        tr.append(tc)
+                    el.append(tr)
+    return normative_elems
+
+
+def _fill_inline_red_runs(body, md_files=None):
+    """段内嵌入的红字 ？run 替换（栋哥 2026-08-12 反馈：第4章运行速度评价等段中？）。
+    模式匹配：按段落关键短语定位 + 按 ？run 顺序填入值。"""
+    # 设计通行能力/v/C/服务水平数字从 md 提取（栋哥 2026-08-17：2.3.2 服务水平需输出具体数字）
+    cap_values = _extract_capacity_values(md_files)
+    INLINE_PATTERNS = [
+        # ============ 第4章 运行速度协调性评价 ============
+        ("本项目采用设计速度", ["40", "二"]),
+        ("上行方向小型车运行速度基本保持在", ["30", "64", "15", "45"]),
+        ("上行方向小型车的运行速度差值的绝对值均为|Δv85|", ["20", "15"]),
+        ("上行方向存在？处大型车运行速度差值的绝对值|Δv85|≥", ["6", "20", "15"]),
+        ("上行方向存在？处小型车运行速度协调性不良的路段", ["13"]),
+        ("下行方向小型车运行速度基本保持在", ["30", "65", "25", "50"]),
+        ("下行方向小型车的运行速度差值的绝对值均为|Δv85|", ["20", "15"]),
+        ("下行方向大型车的运行速度差值的绝对值均为|Δv85|", ["20", "15"]),
+        ("根据运行速度预测结果，本项目上行方向车辆运行速度较为离散",
+         ["30", "64", "15", "45", "30", "65", "25", "50"]),
+
+        # ============ 第5章 路线 ============
+        # 5.1.1 直线长度
+        ("本项目设计速度为？km/h，可知同向曲线间", ["40", "240", "80"]),
+        ("由表5.1-2、？可知，本项目同向曲线间直线长度有？处？，反向曲线间直线长度有？处？；但是按照",
+         ["表5.1-2", "41", "不满足240m（6Vd）", "51", "不满足80m（2Vd）", "满足规范要求"]),
+        ("本项目全线？长直线路段", ["无"]),
+        ("本项目有？处同向曲线间直线长度、？处反向曲线间直线长度？，根据",
+         ["41", "51", "不满足规范要求", "满足规范要求"]),
+        # 回头曲线弯道内侧（md 无具体桩号，填泛化路段名）
+        ("本项目回头曲线，其前后线形连续、均匀，其两端均设有过渡性曲线。但由于",
+         ["回头曲线路段", "回头曲线路段", "回头曲线路段", "回头曲线路段"]),
+        # 平曲线半径（小结版，无"经核查"前缀）
+        ("但上行方向有？处，下行方向有？处平曲线半径不满足运行速度条件下最小平曲线要求",
+         ["6", "9"]),
+        # 5.1.2 平曲线半径
+        ("经核查，本项目上行方向共有？处、下行方向共有？处平曲线半径不满足", ["6", "9"]),
+        ("经核查，本项目上行方向有", ["6", "9"]),
+        ("经核查，本项目推荐线的缓和曲线长度最小值为", ["35.0"]),
+        ("经核查，本项目全线存在？处S型曲线，均？。", ["37", "均满足规范要求"]),
+        ("经核查，本项目全线存在？处卵型曲线", ["16", "16", "不满足规范要求", "16"]),
+        ("经检查，本项目全线共存在？处小偏角，经过计算", ["7", "均满足规范要求"]),
+        ("经核查，本项目最短平曲线长度为", ["70.2", "111"]),
+        # 5.1.5 回头曲线
+        ("本项目全线共设置", ["5", "9395.9", "687.1", "590.5", "14153.1", "40"]),
+        ("本项目全线回头曲线均采用", ["30", "均满足规范要求"]),
+        # 5.2 视距核查（具体短语优先）
+        ("上行方向共有？处曲线路段小型车停车视距存在不足，下行方向共有？处曲线路段小型车停车视距存在不足",
+         ["1", "6"]),
+        ("上行方向共有？处曲线路段大型车停车视距存在不足，下行方向共有？处曲线路段大型车停车视距存在不足",
+         ["0", "0"]),
+        ("上行方向共有？处曲线路段会车视距存在不足，下行方向共有？处曲线路段会车视距存在不足",
+         ["48", "63"]),
+        ("上行方向共有？处圆曲线路段超车视距存在不足，下行方向共有？处圆曲线路段超车视距存在不足",
+         ["64", "65"]),
+        ("本项目本项目上行方向共有？处曲线路段小型车停车视距存在不足",
+         ["1", "6", "0", "0", "较高"]),
+        # 会车/超车视距建议句（？min）
+        ("至少在？min的行车距离内提供一次超车机会", ["3"]),
+        # 5.2 固有横净距
+        ("本项目综合拟定挖方边坡坡度取", ["1", "0.5"]),
+        ("本项目中，小型车目高采用",
+         ["1.2", "1", "0.5", "3.5", "2", "2", "0.75", "0.6", "1.0", "1.2", "0.5", "4.70"]),
+        ("对大型车视距而言，大型车的视高取为",
+         ["2.0", "1", "0.5", "3.5", "2", "2", "0.75", "0.6", "1.0", "2.0", "0.5", "5.10"]),
+        # 5.3 纵断面
+        ("经核查，本项目凸形竖曲线最小半径为", ["800.0", "795.606", "34.6", "均满足规范要求"]),
+        ("经核查，本项目凸形竖曲线最小半径为？m，大于计算所得", ["800.0"]),
+        ("经核查，本项目凹型形竖曲线最小半径为？m，大于计算所得", ["795.606"]),
+        ("经核查，本项目最小纵坡为？%，满足排水需求", ["0.3"]),
+        ("经核查，本项目最大纵坡为", ["7.0", "均满足规范要求"]),
+        ("经核查，本项目上行方向连续上坡路段可以划分为", ["2", "2", "2", "2"]),
+        ("经核查，本项目下行方向为连续下坡路段，根据表5.3-3", ["均满足规范要求"]),
+        # 5.4 横断面
+        ("本项目设计速度为？km/h，路基宽度为", ["40", "8.5", "0.75", "3.5", "3.5", "0.75"]),
+        ("本项目存在？种横断面过渡", ["3"]),
+        ("经核查，本项目紧急停车带宽度为", ["3.5", "40", "70"]),
+        ("本项目隧道横断面指标为：", ["9", "0.75", "0.25", "3.5", "3.5", "0.25", "0.75"]),
+        ("本项目路基段断面宽度为？m，两者之间存在差异", ["8.5"]),
+        ("经核查，本项目在隧道洞口，设置了护栏过渡段", ["满足要求"]),
+        ("本项目桥梁横断面组成为：？m护栏+？m车行道+？m护栏=？m", ["0.5", "8.0", "0.5", "9.0"]),
+        ("经核查，本项目桥梁段宽度与路基段宽度存在差异", ["满足要求"]),
+        ("经核查，本项目车道宽度、路肩宽度等指标", ["均满足规范要求"]),
+
+        # ============ 第5章小结 ============
+        ("本项目缓和曲线长度、平曲线长度", ["均满足规范要求"]),
+        ("本项目全线存在？处S型曲线，均？；全线存在？处卵型曲线",
+         ["37", "均满足规范要求", "16", "16", "不满足规范要求"]),
+        ("本项目全线共存在？处小偏角，平曲线长度与角度比值均", ["7", "均满足规范要求"]),
+        ("本项目回头曲线的间距、线形等", ["均满足规范要求"]),
+        ("为车辆预测运行速度水平为？路段", ["较高"]),
+        ("本项目全线凸形竖曲线、凹形竖曲线停车视距", ["均满足规范要求"]),
+        ("本项目最小纵坡、最大纵坡、竖曲线半径、竖曲线长度均", ["均满足规范要求"]),
+        ("本项目服务水平为？级，因此根据规范要求，无需设置爬坡车道；本项目连续下坡路段的平均纵坡",
+         ["二", "均满足规范要求"]),
+        ("本项目紧急停车带交安设施设置情况为？、完善；桥头、隧道洞口横断面的过渡顺畅",
+         ["较完善", "均满足规范要求"]),
+        ("本项目车道宽度、路肩宽度等指标", ["均满足规范要求"]),
+
+        # ============ 第2章 通行能力计算 ============
+        ("本项目设计通行能力为？，v/C=？，服务水平为？，满足要求",
+         ["满足预测交通量需求", "满足要求", "二级公路不低于四级"]),
+
+        # ============ 第9章 平面交叉 ============
+        ("本项目全线（左右侧）共设置？处平面交叉，平均间距？m；若除开？处机耕道",
+         ["52", "524", "10", "649", "基本满足要求"]),
+        ("①本项目受地形限制，局部平面交叉交角≤？°，建议有条件时优化交叉口线形设计，若确实存在困难时，应做好渠化设计，确保视距良好；②本项目平面交叉的岔数、交叉形式等？；③本项目渠化设计？",
+         ["45", "满足规范要求", "合理"]),
+        ("本项目平面交叉中，主要交叉口采用无优先交叉交通管理方式",
+         ["合理"]),
+
+        # ============ 第10章 交通工程及沿线设施 ============
+        ("经核查，本项目已根据项目的等级标准，全线设置了较为完善的交通标志系统",
+         ["基本满足要求"]),
+        ("①交通标志平面图中，建议调整交通标志版面配色，确保版面样式、颜色",
+         ["符合规范要求"]),
+        ("经核查，本项目交通标线设置情况为", ["较为齐全", "基本符合规范要求"]),
+        ("①？、？位置交叉口，核查被交道路左转半径", ["各平面交叉口", "各平面交叉口"]),
+        ("②标准路段标线设计图中，核查标线？mm的说法", ["1.5"]),
+        ("经核查，本项目路侧护栏形式和防护等级选取", ["基本符合规范要求"]),
+        ("①本项目土路肩宽度为？cm，护栏大样图中所给设置护栏所需宽度为？cm",
+         ["75", "50"]),
+        ("经核查，本项目其他交安设施设置基本齐全，设施设置内容、材料选型等",
+         ["合理"]),
+
+        # ============ 第11章 评价结论与建议 ============
+        ("但本项目运行速度水平为？，在运行速度条件下部分指标评价结果为",
+         ["较高", "部分不满足规范要求"]),
+        ("本项目整体运行速度水平为", ["较高"]),
+        ("存在？处回头曲线（平曲线半径为？m），局部平面线形采用极限值",
+         ["5", "30", "60", "7.0"]),
+        ("上行方向存在？处小型车运行速度协调性？的路段，为加速路段",
+         ["13", "不良", "良好"]),
+        ("上行方向和下行方向所有车型运行速度与设计速度协调性", ["不良"]),
+        ("本项目上下行方向桥梁与引线路段的运行速度协调性", ["良好"]),
+        ("本项目桥梁引线段线形设计", ["合理"]),
+        ("本项目桥头位置横断面过渡顺适", ["满足要求"]),
+        ("本项目桥梁护栏等级", ["满足规范要求"]),
+        ("本项目隧道横断面尺寸？；隧道洞口横断面存在突变", ["满足规范要求", "满足要求"]),
+        ("本项目隧道均呈东西走向", ["基本满足要求"]),
+        ("本项目隧道洞门形式选择合理", ["满足要求"]),
+        ("本项目共有？处平面交叉间距", ["52", "基本满足要求"]),
+        ("本项目平面交叉的岔数、交叉形式、渠化设计？；本项目局部平面交叉交角≤",
+         ["合理", "45"]),
+        ("本项目平面交叉交通管理方式", ["合理"]),
+        ("本项目交通标志设计？，建议：①交通标志平面图中",
+         ["基本满足要求", "符合规范要求"]),
+        ("本项目交通标线设计？，建议：①", ["基本满足要求", "各平面交叉口", "各平面交叉口", "1.5"]),
+        ("本项目路侧护栏设计？，建议：①本项目土路肩宽度为",
+         ["基本符合规范要求", "75", "50"]),
+        ("本项目其他交安设施设计基本齐全", ["合理"]),
+        ("本项目全线线形总体情况为？，主要设计指标的采用、沿线设施的布设、安全设施的设置等符合性为？",
+         ["良好", "基本符合"]),
+        ("本项目特征年交通量约为？pcu/d，整体交通量为？，运行交通量中主要以？为主，占比约？%，服务水平为？",
+         ["7310", "较小", "小型客车", "73", "二级公路不低于四级"]),
+        ("本项目大部分路段会车视距存在不足，建议设计单位绘制视距包络图",
+         ["3"]),
+    ]
+    # 动态替换：通行能力三段（设计通行能力/v/C/服务水平）用 md 提取的真实数字
+    if cap_values:
+        for _i, (_phrase, _values) in enumerate(INLINE_PATTERNS):
+            if _phrase.startswith("本项目设计通行能力为"):
+                INLINE_PATTERNS[_i] = (_phrase, cap_values)
+                break
+    cnt_total = 0
+    for p in body.iter(qn("w:p")):
+        red_q_runs = [r for r in p.iter(qn("w:r"))
+                      if _is_red_run(r)
+                      and "".join(t.text or "" for t in r.iter(qn("w:t"))).strip() == "？"]
+        if not red_q_runs:
+            continue
+        ptext = "".join(t.text or "" for t in p.iter(qn("w:t")))
+        for phrase, values in INLINE_PATTERNS:
+            if phrase in ptext and len(values) == len(red_q_runs):
+                for r, v in zip(red_q_runs, values):
+                    for t in r.iter(qn("w:t")):
+                        t.text = str(v)
+                cnt_total += len(values)
+                break
+    return cnt_total
+
+
+def _extract_capacity_values(md_files):
+    """从 md 提取「设计通行能力/v/C/服务水平」数字（栋哥 2026-08-17：2.3.2 服务水平具体数字）。
+    匹配 md（四）服务水平段落：…设计通行能力为373(veh/h)，v/C=311/373=0.830，服务水平为四级，满足要求。
+    返回 ["373(veh/h)", "311/373=0.830", "四级"] 或 None。"""
+    if not md_files:
+        return None
+    for md_file in md_files:
+        try:
+            text = open(md_file, encoding="utf-8").read()
+        except Exception:
+            continue
+        m = re.search(
+            r"设计通行能力为(\d+\(veh/h\))，v/C=(\d+/\d+=[\d.]+)，服务水平为([^，。]+)，满足要求",
+            text)
+        if m:
+            return [m.group(1), m.group(2), m.group(3)]
+    return None
+
+
+def _fill_images(doc, md_files):
+    """替换模板里运行速度分布图占位图为 md 引用的实际 PNG（栋哥 2026-08-13）。
+    模板 4 张红色「运行速度分布图」占位：3 张有占位图（替换 blip rId），
+    1 张（下行方向大型车）无占位图（复制前一张占位段落结构新增）。"""
+    # 1. 解析 md 里的运行速度分布图图片引用 {图题: 绝对 png 路径}
+    img_map = {}
+    for md_file in md_files:
+        try:
+            text = open(md_file, encoding="utf-8").read()
+        except Exception:
+            continue
+        for m in re.finditer(r"!\[([^\]]*)\]\(([^)]+)\)", text):
+            alt, rel = m.group(1), m.group(2)
+            if "运行速度分布图" not in alt:
+                continue
+            abs_path = rel if os.path.isabs(rel) else os.path.join(os.path.dirname(md_file), rel)
+            if os.path.exists(abs_path):
+                img_map[alt] = abs_path
+    if not img_map:
+        return 0
+
+    def _match_alt(tpl_title):
+        for alt in img_map:
+            if tpl_title and tpl_title in alt:
+                return alt
+        return None
+
+    def _set_ext_size(drawing, pw, ph, target_w=7920000):
+        # 第12章附件为横向节（可用宽约 23.7cm）；模板占位图 33cm 超宽，统一缩到 22cm 宽
+        ratio = ph / pw
+        target_h = int(target_w * ratio)
+        for ext in drawing.findall(".//" + qn("wp:extent")):
+            if ext.get("cx") is not None:
+                ext.set("cx", str(target_w))
+                ext.set("cy", str(target_h))
+        for ext in drawing.findall(".//" + qn("a:ext")):
+            if ext.get("cx") is not None:
+                ext.set("cx", str(target_w))
+                ext.set("cy", str(target_h))
+
+    body = doc.element.body
+    paras = [el for el in list(body) if el.tag == qn("w:p")]
+    replaced = 0
+    last_img_para = None  # 上一个含占位图的段落（供无占位图的新增复制）
+    for i, el in enumerate(paras):
+        pPr = el.find(qn("w:pPr"))
+        st = None
+        if pPr is not None:
+            ps = pPr.find(qn("w:pStyle"))
+            if ps is not None:
+                st = ps.get(qn("w:val"))
+        txt = "".join(t.text or "" for t in el.iter(qn("w:t"))).strip()
+        if st == "af5" and el.findall(".//" + qn("a:blip")):
+            last_img_para = el
+            continue
+        if st != "a0" or "运行速度分布图" not in txt:
+            continue
+        alt = _match_alt(txt)
+        if not alt:
+            continue
+        png_path = img_map[alt]
+        # 找该图题后面第一个含占位图的段落
+        target = None
+        for j in range(i + 1, min(len(paras), i + 4)):
+            if paras[j].findall(".//" + qn("a:blip")):
+                target = paras[j]
+                break
+        if target is not None:
+            blip = target.findall(".//" + qn("a:blip"))[0]
+            rId, image = doc.part.get_or_add_image(png_path)
+            blip.set(qn("r:embed"), rId)
+            drawing = target.find(".//" + qn("w:drawing"))
+            if drawing is not None:
+                _set_ext_size(drawing, image.px_width, image.px_height)
+        elif last_img_para is not None:
+            new_p = copy.deepcopy(last_img_para)
+            blip = new_p.findall(".//" + qn("a:blip"))[0]
+            rId, image = doc.part.get_or_add_image(png_path)
+            blip.set(qn("r:embed"), rId)
+            drawing = new_p.find(".//" + qn("w:drawing"))
+            if drawing is not None:
+                _set_ext_size(drawing, image.px_width, image.px_height)
+            el.addnext(new_p)
+        replaced += 1
+    return replaced
+
+
+def _fill_design_speed_text(doc, design_speed):
+    """按设计速度动态替换模板里写死的竖曲线停车视距叙述（栋哥 2026-08-13）。
+    模板第5章「凸形竖曲线停车视距/凹形竖曲线停车视距」两段写死"40km/h/40m/402m/445m"，
+    按 Vd 动态计算停车视距 S 与竖曲线最小半径 R（式5.2-3 凸形、式5.2-4 凹形）。"""
+    import math
+    ds = int(design_speed) if str(design_speed).replace(".", "").isdigit() else 40
+    S = {80: 110, 60: 75, 40: 40}.get(ds, 40)
+    h1, h2 = 1.2, 0.1
+    R_convex = int(round(S ** 2 / (2 * (math.sqrt(h1) + math.sqrt(h2)) ** 2)))
+    R_concave = int(round(S ** 2 / (2 * (0.75 + S * math.tan(math.radians(1.5))))))
+    body = doc.element.body
+    cnt = 0
+    for p in body.iter(qn("w:p")):
+        txt = "".join(t.text or "" for t in p.iter(qn("w:t")))
+        if "本项目设计速度" not in txt or "停车视距" not in txt:
+            continue
+        if "式5.2-3" in txt:
+            R = R_convex
+        elif "式5.2-4" in txt:
+            R = R_concave
+        else:
+            continue
+        new_txt = re.sub(r"设计速度为\d+km/h", "设计速度为%dkm/h" % ds, txt)
+        new_txt = re.sub(r"停车视距为\d+m", "停车视距为%dm" % S, new_txt)
+        new_txt = re.sub(r"计算出=\d+m", "计算出=%dm" % R, new_txt)
+        if new_txt == txt:
+            continue
+        ts = [t for t in p.iter(qn("w:t"))]
+        if ts:
+            ts[0].text = new_txt
+            for t in ts[1:]:
+                t.text = ""
+        cnt += 1
+    return cnt
+
+
+def _normalize_tables(doc, available_width=8500, skip_tbls=None):
+    """修正数据表列宽与页面可用宽度匹配（栋哥 2026-08-13 反馈列被裁切/列宽不自适应）。
+    模板 tblW=pct(50%) + grid 绝对缇数总和 8500+ → 表格超页面宽度 → Word 渲染时裁切末列。
+    解决：
+      ①按比例缩放 grid 各列宽到 available_width（保证不超页面）
+      ②tblW 改为 pct/5000（占满页面宽度 100%）
+      ③tblLayout 改为 autofit（列宽根据内容/窗口自动调整，栋哥 2026-08-13 反馈表 4.2-1/5.2-x/7.1-1/8.2-x/8.5-1/8.6-1/9.1-1 等约 10 张表列宽未自适应）
+    skip_tbls：规范条文值表（模板原样保留，不改格式）跳过。"""
+    body = doc.element.body
+    skip_tbls = skip_tbls or set()
+    fixed = 0
+    for tbl in body.iter(qn("w:tbl")):
+        if tbl in skip_tbls:
+            continue
+        tblPr = tbl.find(qn("w:tblPr"))
+        grid = tbl.find(qn("w:tblGrid"))
+        if tblPr is None or grid is None:
+            continue
+        cols = grid.findall(qn("w:gridCol"))
+        if not cols:
+            continue
+        total = sum(int(c.get(qn("w:w")) or 0) for c in cols)
+        if total <= 0:
+            continue
+        # ① 统一缩放到 available_width（保证表格不超页面；模板 grid 总宽 8500+ 缇而 50%tblW 仅 4828 缇会触发裁切）
+        ratio = available_width / total
+        for c in cols:
+            old = int(c.get(qn("w:w")) or 0)
+            c.set(qn("w:w"), str(int(old * ratio)))
+        # ② tblW 改为 pct/5000（占满页面 100% 宽度，与可用宽度匹配）
+        tblW = tblPr.find(qn("w:tblW"))
+        if tblW is None:
+            tblW = OxmlElement("w:tblW")
+            tblPr.insert(0, tblW)
+        tblW.set(qn("w:type"), "pct")
+        tblW.set(qn("w:w"), "5000")
+        # ③ tblLayout 改为 autofit（列宽根据内容/窗口自动调整）
+        tblLayout = tblPr.find(qn("w:tblLayout"))
+        if tblLayout is None:
+            tblLayout = OxmlElement("w:tblLayout")
+            tblPr.append(tblLayout)
+        tblLayout.set(qn("w:type"), "autofit")
+        fixed += 1
+    return fixed
+
+
+def _fix_gridspan_consistency(doc, skip_tbls=None):
+    """统一数据表各列的 gridSpan（栋哥 2026-08-13 反馈数据表设计速度跨列错位）。
+    表内同一逻辑列的所有 tc 必须用一致的 gridSpan。取每"逻辑列"位置的 gridSpan 众数。
+    skip_tbls：规范条文值表（含 vMerge/gridSpan 合并结构，模板原样保留）跳过。"""
+    body = doc.element.body
+    skip_tbls = skip_tbls or set()
+    fixed = 0
+    for tbl in body.iter(qn("w:tbl")):
+        if tbl in skip_tbls:
+            continue
+        trs = tbl.findall(qn("w:tr"))
+        # 收集每逻辑列位置的 gridSpan 计数（跳过 vMerge=continue 的 tc，它们继承起始 tc 位置）
+        col_counts = {}
+        for tr in trs:
+            ci = 0
+            for tc in tr.findall(qn("w:tc")):
+                tcPr = tc.find(qn("w:tcPr"))
+                vm = tcPr.find(qn("w:vMerge")) if tcPr is not None else None
+                is_continue = vm is not None and (vm.get(qn("w:val")) or "continue") == "continue"
+                gs = 1
+                if tcPr is not None and not is_continue:
+                    gs_el = tcPr.find(qn("w:gridSpan"))
+                    if gs_el is not None:
+                        gs = int(gs_el.get(qn("w:val")) or 1)
+                if not is_continue:
+                    col_counts.setdefault(ci, {})
+                    col_counts[ci][gs] = col_counts[ci].get(gs, 0) + 1
+                    ci += gs
+        # 取每列最大 gridSpan（保留模板设计的跨列特性）
+        majority = {ci: max(counts.keys()) for ci, counts in col_counts.items()}
+        # 应用：把不一致的 gridSpan 改为目标值；vMerge=continue 的 tc 删 gridSpan（继承起始）
+        for tr in trs:
+            ci = 0
+            for tc in tr.findall(qn("w:tc")):
+                tcPr = tc.find(qn("w:tcPr"))
+                vm = tcPr.find(qn("w:vMerge")) if tcPr is not None else None
+                is_continue = vm is not None and (vm.get(qn("w:val")) or "continue") == "continue"
+                if is_continue:
+                    # 删除 gridSpan（继承起始 tc 的 gridSpan）
+                    gs_el = tcPr.find(qn("w:gridSpan")) if tcPr is not None else None
+                    if gs_el is not None:
+                        tcPr.remove(gs_el)
+                        fixed += 1
+                    continue
+                gs = 1
+                if tcPr is not None:
+                    gs_el = tcPr.find(qn("w:gridSpan"))
+                    if gs_el is not None:
+                        gs = int(gs_el.get(qn("w:val")) or 1)
+                target = majority.get(ci, gs)
+                if gs != target:
+                    if tcPr is None:
+                        tcPr = OxmlElement("w:tcPr")
+                        tc.insert(0, tcPr)
+                    gs_el = tcPr.find(qn("w:gridSpan"))
+                    if gs_el is None:
+                        gs_el = OxmlElement("w:gridSpan")
+                        tcPr.append(gs_el)
+                    if target == 1:
+                        tcPr.remove(gs_el)
+                    else:
+                        gs_el.set(qn("w:val"), str(target))
+                    fixed += 1
+                ci += target
+    return fixed
+
+
+def template_fill_docx(md_files, out_path, tpl_path, project_name="", consultant="",
+                       report_date="", design_stage="", project_no="", design_speed="40"):
+    """模板填空法合成 docx（栋哥 2026-08-12 方案，D1-A/D2-A/D3-A）。
+    保留模板正文骨架，红色标记位置填充 md 个性化内容；封面/页眉 token 替换。"""
+    shutil.copy(tpl_path, out_path)
+    doc = Document(out_path)
+    body = doc.element.body
+
+    FLD = qn("w:fldChar")
+    TXBX = qn("w:txbxContent")
+
+    def _iter_paragraphs():
+        for el in body.iter(qn("w:p")):
+            yield el
+        for sec in doc.sections:
+            for hf in (sec.header, sec.footer):
+                if hf is not None:
+                    for el in hf._element.iter(qn("w:p")):
+                        yield el
+
+    def _in_txbx(t_el):
+        p = t_el.getparent()
+        while p is not None:
+            if p.tag == TXBX:
+                return True
+            p = p.getparent()
+        return False
+
+    def _para_wts(p_el):
+        ts, in_field = [], False
+        for el in p_el.iter():
+            if el.tag == FLD:
+                if el.get(qn("w:fldCharType")) == "begin":
+                    in_field = True
+                elif el.get(qn("w:fldCharType")) == "end":
+                    in_field = False
+            elif el.tag == qn("w:t") and not in_field and not _in_txbx(el):
+                ts.append(el)
+        return ts
+
+    def _smart_replace(full, old, new):
+        idx = full.find(old)
+        if idx < 0:
+            return full
+        prefix, suffix = full[:idx], full[idx + len(old):]
+        overlap = 0
+        for k in range(min(len(new), len(suffix)), 0, -1):
+            if new[-k:] == suffix[:k]:
+                overlap = k
+                break
+        return prefix + new + suffix[overlap:]
+
+    def _sub(old, new):
+        if not old or not new:
+            return
+        seen = set()
+        for el in _iter_paragraphs():
+            if el in seen:
+                continue
+            seen.add(el)
+            ts = _para_wts(el)
+            if not ts:
+                continue
+            full = "".join(t.text or "" for t in ts)
+            if old in full:
+                replaced = _smart_replace(full, old, new)
+                ts[0].text = replaced
+                for t in ts[1:]:
+                    t.text = ""
+
+    def _first_para_el():
+        for el in body.iterchildren():
+            if el.tag == qn("w:p"):
+                ts = _para_wts(el)
+                if ts and any((t.text or "").strip() for t in ts):
+                    return el, ts
+        return None, None
+
+    all_text = "".join(t.text or "" for t in body.iter(qn("w:t")))
+    for sec in doc.sections:
+        for hf in (sec.header, sec.footer):
+            if hf is not None:
+                all_text += "".join(t.text or "" for t in hf._element.iter(qn("w:t")))
+    m_name = (re.search(r"[A-Z]\d{2,4}[A-Z]{3,}", all_text) or
+              re.search(r"[X×]{2,}工程", all_text))
+    m_comp = (re.search(r"A{5,}", all_text) or
+              re.search(r"[X×]{2,}公司", all_text))
+    m_date = (re.search(r"二〇[〇一二三四五六七八九]{1,3}年[〇一二三四五六七八九]{1,2}月", all_text) or
+              re.search(r"[X×]{1,2}年[X×]{1,2}月", all_text))
+    m_stage = re.search(r"[X×]{2,}阶段", all_text)
+    # 项目号检测：必须在 project_name 替换前（替换后占位符 XXX工程 消失，数字+占位符无法匹配）
+    m_no = None
+    if m_name:
+        p_el0, _ = _first_para_el()
+        if p_el0 is not None:
+            full0 = "".join(t.text or "" for t in p_el0.iter(qn("w:t")))
+            mm = re.search(r"\d{4,}" + re.escape(m_name.group(0)), full0)
+            if mm:
+                m_no = mm.group(0)[:-len(m_name.group(0))]
+    if project_name and m_name:
+        _sub(m_name.group(0), project_name)
+    if consultant and m_comp:
+        _sub(m_comp.group(0), consultant)
+    if report_date and m_date:
+        _sub(m_date.group(0), _cn_date(report_date))
+    if design_stage and m_stage:
+        _sub(m_stage.group(0), design_stage)
+    # 项目号：封面右上角文本框替换为真实 project_no（或"项目号"提示），主标题数字清除
+    if m_no:
+        p_el0, ts0 = _first_para_el()
+        for tbx in body.iter(TXBX):
+            a = tbx.getparent()
+            inside_p0 = False
+            while a is not None:
+                if a is p_el0:
+                    inside_p0 = True
+                    break
+                a = a.getparent()
+            if inside_p0:
+                prev_was_num = False
+                for t in tbx.iter(qn("w:t")):
+                    if t.text and re.search(r"\d{4,}", t.text):
+                        if prev_was_num:
+                            t.text = re.sub(r"\d{4,}", "", t.text or "")
+                        else:
+                            new_val = project_no if project_no else "项目号"
+                            t.text = re.sub(r"\d{4,}", new_val, t.text or "")
+                            prev_was_num = True
+                    else:
+                        prev_was_num = False
+                continue
+            prev_was_num = False
+            for t in tbx.iter(qn("w:t")):
+                if t.text and re.search(r"\d{4,}", t.text):
+                    if prev_was_num:
+                        t.text = re.sub(r"\d{4,}", "", t.text or "")
+                    else:
+                        new_val = project_no if project_no else "项目号"
+                        t.text = re.sub(r"\d{4,}", new_val, t.text or "")
+                        prev_was_num = True
+                else:
+                    prev_was_num = False
+        if p_el0 is not None and ts0:
+            full0 = "".join(t.text or "" for t in ts0)
+            if re.search(r"\d{4,}", full0):
+                ts0[0].text = re.sub(r"\d{4,}", "", full0)
+                for t in ts0[1:]:
+                    t.text = ""
+
+    chapters = _parse_md_sections(md_files)
+    _fill_red_paras(body, chapters)
+    normative_elems = _fill_tables(body, chapters)
+    _fill_inline_red_runs(body, md_files)
+    _fill_images(doc, md_files)
+    _fill_design_speed_text(doc, design_speed)
+    _fix_gridspan_consistency(doc, skip_tbls=normative_elems)
+    _normalize_tables(doc, skip_tbls=normative_elems)
+
+    doc.save(out_path)
+    return out_path

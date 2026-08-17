@@ -1,0 +1,795 @@
+# -*- coding: utf-8 -*-
+"""
+公路项目路线设计评价小工具 —— 主计算脚本
+================================================================
+功能：
+  1. 运行平面：直线长度（长/短直线）、平曲线半径（设计速度/运行速度核查）、
+     缓和曲线、小转角、平曲线长度、回头曲线、S形/卵形衔接
+  2. 视距：停车视距（小型/大型车）、会车视距、超车视距、横净距法核查
+  3. 纵断面：纵坡坡度（最大/最小）、坡长、凸/凹竖曲线半径、连续长上/下坡
+  4. 横断面：路基宽度组成、超高、加宽核查
+
+用法：
+  python route_eval.py input.json [-o result.json] [--report report.md]
+输入：统一 JSON 格式（见 templates/input_template.json）
+输出：结构化 JSON（含中间结果与评价结论）+ 可选 Markdown 报告
+依赖：python-docx / openpyxl 可选（仅 xlsx 直读模式需要），纯 JSON 输入无需依赖
+"""
+import json, re, math, sys, argparse, os
+from collections import OrderedDict
+
+# ============ 规范参数表（可参数化配置） ============
+
+# 设计速度 → 长直线控制值（20V）
+def long_line_limit(vd):
+    return 20 * vd
+
+# 同向/反向曲线间最小直线长度
+def same_line_limit(vd):
+    return 6 * vd if vd >= 60 else 6 * vd  # 二级及以下可参照
+
+def rev_line_limit(vd):
+    return 2 * vd
+
+# 平曲线半径设计速度核查（JTG D20-2017 表7.3.2，二级公路一般值/极限值）
+# (Vd, 一般值R, 极限值R)
+R_DESIGN = [
+    (120, 1000, 650), (100, 700, 400), (80, 400, 250),
+    (60, 200, 125), (40, 100, 60), (30, 65, 30), (20, 30, 15),
+]
+
+# 运行速度 → 横向力系数 μ（B05-2015 表）
+MU_TBL = [(120, 0.10), (100, 0.12), (80, 0.13), (60, 0.15), (40, 0.15), (30, 0.16), (20, 0.17)]
+
+# 超高表：半径区间 → 超高(%)（S3-1 分级，二级公路）
+SUPERELEV = [(600, 470, 2), (470, 310, 3), (310, 220, 4), (220, 160, 5),
+             (160, 120, 6), (120, 80, 7), (80, 55, 8)]
+
+# 停车视距规范表值（JTG D20-2017 表7.9.3）：Vd → 停车视距m
+S_STOP_STD = {120: 210, 100: 160, 80: 110, 60: 75, 40: 40, 30: 30, 20: 20}
+
+# 会车视距规范表值（JTG D20-2017 表7.9.2）：Vd → 会车视距m
+S_MEET_STD = {80: 220, 60: 150, 40: 80, 30: 60, 20: 40}
+
+# 超车视距内插表（JTG D20-2017 表7.9.4 一般值）：V → S超
+S_OVER_TBL = [(80, 550), (60, 350), (40, 200), (30, 150), (20, 100)]
+
+# 凸形/凹形竖曲线最小半径（JTG D20-2017 表8.6.1，一般值）：Vd → (R凸, R凹)
+VCURVE_R = [(120, 17000, 6000), (100, 10000, 4500), (80, 4500, 3000),
+            (60, 2000, 1500), (40, 700, 700), (30, 400, 400), (20, 100, 100)]
+
+# 竖曲线最小长度（JTG D20-2017 表8.6.2 一般值）：Vd → Lmin
+VCURVE_L = [(120, 250), (100, 210), (80, 170), (60, 120), (40, 90), (30, 60), (20, 50)]
+
+# 最大纵坡（JTG D20-2017 表8.2.1，一般值）：Vd → 最大纵坡%
+MAX_GRADE = [(120, 3), (100, 4), (80, 5), (60, 6), (40, 7), (30, 8), (20, 9)]
+
+# 纵坡坡长限制（JTG D20-2017 表8.3.2 一般值）：(Vd, 坡度) → 最大坡长m
+MAX_GRADE_LEN = {
+    40: [(7, 500), (6, 600), (5, 700), (4, 800), (3, 900), (2, 1000)],
+    60: [(6, 600), (5, 700), (4, 800), (3, 900), (2, 1000)],
+    80: [(5, 700), (4, 800), (3, 900), (2, 1000)],
+}
+
+# ============ 通用工具 ============
+
+def to_num(s):
+    try:
+        return float(str(s).replace(',', ''))
+    except (TypeError, ValueError):
+        return None
+
+def st2num(s):
+    """K0+123.456 → 123.456；纯数字直接返回"""
+    if s is None:
+        return None
+    s = str(s).strip().upper()
+    if not s:
+        return None
+    m = re.match(r'K?(\d+)\+([\d.]+)', s)
+    if m:
+        return int(m.group(1)) * 1000 + float(m.group(2))
+    m2 = re.match(r'K?(-?\d+\.?\d*)', s)
+    if m2:
+        return float(m2.group(1))
+    return None
+
+def fmt_sta(v):
+    """数值 → K桩号"""
+    if v is None:
+        return ''
+    km = int(v // 1000)
+    m = v - km * 1000
+    return f"K{km}+{m:07.3f}"
+
+def angle_deg(a):
+    """'右23°15′30″' → 23.2583 度"""
+    if not a:
+        return None
+    m = re.search(r'[左右]?(\d+)°(\d+)′([\d.]+)″', str(a))
+    if not m:
+        m = re.search(r'[左右]?(\d+)°(\d+)′', str(a))
+        if m:
+            return int(m.group(1)) + int(m.group(2)) / 60
+        return None
+    return int(m.group(1)) + int(m.group(2)) / 60 + float(m.group(3)) / 3600
+
+def lookup(tbl, key):
+    """查表内插（key 递增区间表）"""
+    if key is None:
+        return None
+    for hi, lo, val in tbl:
+        if lo < key <= hi:
+            return val
+    return tbl[-1][2] if key > tbl[0][0] else tbl[-1][2]
+
+def find_R_design(vd, limit='general'):
+    for v, rg, rl in R_DESIGN:
+        if v == vd:
+            return rg if limit == 'general' else rl
+    return None
+
+def is_switchback(c):
+    """回头曲线判据：转角≥130° 且 半径≤40m（极小半径+大转角展线）"""
+    return (c.get('deg') or 0) >= 130 and (c.get('R') or 999) <= 40
+
+# ============ 1. 平面评价 ============
+
+def eval_horizontal(cfg, curves_raw, v85_units_up=None, v85_units_down=None):
+    """
+    curves_raw: 平曲线表（S2-4格式字段）
+    返回: 平面评价结果 dict
+    """
+    Vd = cfg['design_speed']
+    # 解析曲线
+    curves = []
+    for r in curves_raw:
+        R = to_num(r.get('R'))
+        if R is None:
+            continue
+        rec = {
+            'jd': str(r.get('jd', '')).strip(),
+            'jdst': str(r.get('jd_sta', '')).strip(),
+            'angle': str(r.get('angle', '')).strip(),
+            'R': R,
+            'Ls1': to_num(r.get('Ls1')) or 0,
+            'Ls2': to_num(r.get('Ls2')) or 0,
+            'Lc': to_num(r.get('Lc')) or 0,
+            'ZH': str(r.get('ZH', '')).strip(),
+            'HY': str(r.get('HY', '')).strip(),
+            'QZ': str(r.get('QZ', '')).strip(),
+            'YH': str(r.get('YH', '')).strip(),
+            'HZ': str(r.get('HZ', '')).strip(),
+            'straight_len': to_num(r.get('straight_len')),
+        }
+        rec['zh'] = st2num(rec['ZH'])
+        rec['hz'] = st2num(rec['HZ'])
+        rec['deg'] = angle_deg(rec['angle'])
+        rec['dir'] = 'R' if '右' in rec['angle'] else 'L'
+        curves.append(rec)
+    curves.sort(key=lambda c: c['zh'] if c['zh'] is not None else 0)
+    n = len(curves)
+
+    res = {'n_curves': n, 'warnings': [], 'tables': {}}
+
+    # ---- 1.1 直线长度 ----
+    straights = []
+    for k in range(n - 1):
+        a, b = curves[k], curves[k + 1]
+        if a['hz'] is None or b['zh'] is None:
+            continue
+        L_design = b['straight_len'] if b.get('straight_len') is not None else round(b['zh'] - a['hz'], 3)
+        straights.append({'jd_a': a['jd'], 'hz_a': a['HZ'], 'jd_b': b['jd'], 'zh_b': b['ZH'],
+                          'L': round(b['zh'] - a['hz'], 3), 'L_design': L_design,
+                          'same': a['dir'] == b['dir']})
+    if straights:
+        max_s = max(straights, key=lambda s: s['L_design'])
+        res['max_straight'] = {'L': max_s['L_design'], 'jd_a': max_s['jd_a'], 'jd_b': max_s['jd_b']}
+        ll = long_line_limit(Vd)
+        res['long_line_limit'] = ll
+        res['long_line_bad'] = [s for s in straights if s['L_design'] > ll]
+        same_limit = same_line_limit(Vd)
+        rev_limit = rev_line_limit(Vd)
+        res['same_short'] = [s for s in straights if s['same'] and s['L_design'] < same_limit]
+        res['rev_short'] = [s for s in straights if not s['same'] and s['L_design'] < rev_limit]
+        res['tables']['straights'] = straights
+    else:
+        res['max_straight'] = None
+
+    # ---- 1.2 平曲线半径（设计速度核查，排除回头曲线——回头曲线单独按7.10.3核查） ----
+    Rg = find_R_design(Vd, 'general')
+    Rl = find_R_design(Vd, 'limit')
+    res['R_design'] = {'general': Rg, 'limit': Rl}
+    non_ht = [c for c in curves if not is_switchback(c)]
+    below = [{'jd': c['jd'], 'R': c['R'], 'jdst': c['jdst']} for c in non_ht if Rl and c['R'] < Rl]
+    res['R_below_limit'] = below
+    if below:
+        res['warnings'].append(f"有{len(below)}处平曲线半径小于设计速度{Vd}km/h极限值{Rl}m：{', '.join(x['jd'] for x in below)}")
+
+    # ---- 1.3 缓和曲线 ----
+    ls_min = min([c['Ls1'] for c in curves if c['Ls1'] > 0] + [c['Ls2'] for c in curves if c['Ls2'] > 0] or [0])
+    res['ls_min'] = ls_min
+
+    # ---- 1.4 小转角（<=7°） ----
+    small = []
+    for c in curves:
+        if c['deg'] is not None and c['deg'] <= 7.0:
+            need = 500 / c['deg'] if c['deg'] > 0 else 70
+            ok = c['Lc'] >= need or c['Lc'] >= 70
+            small.append({'jd': c['jd'], 'jdst': c['jdst'], 'angle': c['angle'], 'R': c['R'],
+                          'Lc': c['Lc'], 'need': round(need, 1), 'ok': ok})
+    res['small_angle'] = small
+    res['small_angle_bad'] = [x for x in small if not x['ok']]
+
+    # ---- 1.5 平曲线长度 ----
+    if n:
+        res['lc'] = {'min': min(c['Lc'] for c in curves), 'max': max(c['Lc'] for c in curves),
+                     'avg': round(sum(c['Lc'] for c in curves) / n, 1),
+                     'total': round(sum(c['Lc'] for c in curves), 1)}
+        # 最短平曲线长度（JTG D20-2017 表7.8.1：Vd=40 → 70m/极限50m；Vd=60→100/70）
+        lc_min_map = {40: (70, 50), 60: (100, 70), 80: (140, 100)}
+        lc_g, lc_l = lc_min_map.get(Vd, (70, 50))
+        res['lc_min_std'] = {'general': lc_g, 'limit': lc_l}
+        res['lc_below_limit'] = [{'jd': c['jd'], 'Lc': c['Lc']} for c in curves if c['Lc'] < lc_l]
+
+    # ---- 1.6 回头曲线（转角≥130° 且 R≤40） ----
+    ht = [{'jd': c['jd'], 'jdst': c['jdst'], 'angle': c['angle'], 'R': c['R'],
+           'Ls1': c['Ls1'], 'Ls2': c['Ls2'], 'Lc': c['Lc'], 'ZH': c['ZH'], 'HZ': c['HZ']}
+          for c in curves if is_switchback(c)]
+    res['switchback'] = ht
+    if len(ht) >= 2:
+        gaps = []
+        ht_sorted = sorted(ht, key=lambda x: st2num(x['ZH']) or 0)
+        for i in range(len(ht_sorted) - 1):
+            g = (st2num(ht_sorted[i+1]['ZH']) or 0) - (st2num(ht_sorted[i]['HZ']) or 0)
+            gaps.append(round(g, 1))
+        res['switchback_gaps'] = gaps
+
+    # ---- 1.7 S形/卵形衔接 ----
+    s_list, o_list = [], []
+    for k in range(n - 1):
+        a, b = curves[k], curves[k + 1]
+        L = (b['zh'] or 0) - (a['hz'] or 0)
+        if L < -0.5:
+            continue  # 明显负值（桩号嵌套/回头区域）跳过；微小负值视为直接衔接
+        # S形：反向衔接且直线<80m
+        if a['dir'] != b['dir'] and L < 80:
+            A1 = math.sqrt(a['R'] * a['Ls2']) if a['Ls2'] > 0 else None
+            A2 = math.sqrt(b['R'] * b['Ls1']) if b['Ls1'] > 0 else None
+            R1, R2 = max(a['R'], b['R']), min(a['R'], b['R'])
+            RR = R1 / R2 if R2 > 0 else None
+            AA = (max(A1, A2) / min(A1, A2)) if (A1 and A2 and min(A1, A2) > 0) else None
+            is_ht = is_switchback(a) or is_switchback(b)
+            ok = (AA is None or AA < 2.0) and (RR is not None and RR <= 2.0) and not is_ht
+            s_list.append({'a': a['jd'], 'b': b['jd'], 'Ra': a['R'], 'Rb': b['R'], 'L': round(L, 1),
+                           'A1': round(A1, 1) if A1 else '-', 'A2': round(A2, 1) if A2 else '-',
+                           'R1R2': round(RR, 2) if RR else '-', 'A1A2': round(AA, 2) if AA else '-',
+                           'ok': ok})
+        # 卵形：同向衔接且直线<240m
+        if a['dir'] == b['dir'] and L < 240:
+            R1, R2 = max(a['R'], b['R']), min(a['R'], b['R'])
+            r2r1 = R2 / R1 if R1 > 0 else None
+            A = None
+            if L < 1 and b['Ls1'] > 0:
+                A = math.sqrt(b['R'] * b['Ls1'])
+            elif L < 1 and a['Ls2'] > 0:
+                A = math.sqrt(a['R'] * a['Ls2'])
+            okR = r2r1 is not None and 0.2 <= r2r1 <= 0.8
+            okA = (A is None) or (R2 / 2 <= A <= R2)
+            o_list.append({'a': a['jd'], 'b': b['jd'], 'Ra': a['R'], 'Rb': b['R'], 'L': round(L, 1),
+                           'R2R1': round(r2r1, 2) if r2r1 else '-', 'A': round(A, 1) if A else '-',
+                           'R2half': round(R2 / 2, 1), 'ok': okR and okA})
+    res['s_ok'] = [x for x in s_list if x['ok']]
+    res['s_bad'] = [x for x in s_list if not x['ok']]
+    res['o_ok'] = [x for x in o_list if x['ok']]
+    res['o_bad'] = [x for x in o_list if not x['ok']]
+    if res['o_bad']:
+        res['warnings'].append(f"有{len(res['o_bad'])}处卵形曲线衔接不满足规范（半径比或回旋线参数超限）")
+
+    # ---- 1.8 平曲线半径（运行速度核查）----
+    rv_check = {'up': [], 'down': []}
+    if v85_units_up or v85_units_down:
+        r_checks = []
+        for c in curves:
+            if c['R'] > 650 or is_switchback(c):
+                continue
+            for tag, units in (('up', v85_units_up), ('down', v85_units_down)):
+                if not units:
+                    continue
+                v = find_v85(c, units)
+                if v is None:
+                    continue
+                i = superelev(c['R'])
+                m = mu(v)
+                R_need = v * v / (127 * (m + i / 100))
+                ok = R_need <= c['R'] * 1.001
+                r_checks.append({'dir': tag, 'jd': c['jd'], 'jdst': c['jdst'],
+                                 'start': c['ZH'], 'end': c['HZ'], 'R': c['R'], 'v85': v,
+                                 'mu': round(m, 3), 'i': i, 'R_need': round(R_need, 1), 'ok': ok})
+        rv_check = {
+            'up': [x for x in r_checks if x['dir'] == 'up'],
+            'down': [x for x in r_checks if x['dir'] == 'down'],
+        }
+        res['r_v85'] = rv_check
+        bad = [x for x in r_checks if not x['ok']]
+        res['r_v85_bad'] = bad
+        if bad:
+            dirmap = {'up': '上行', 'down': '下行'}
+            bad_desc = "; ".join("{0}{1}".format(dirmap.get(x['dir'], x['dir']), x['jd']) for x in bad[:6])
+            res['warnings'].append("运行速度核查有{0}处平曲线半径不满足：{1}".format(len(bad), bad_desc))
+
+    return res
+
+# ============ 2. 视距评价 ============
+
+def superelev(R):
+    for hi, lo, i in SUPERELEV:
+        if lo < R <= hi:
+            return i
+    return 0.0
+
+def mu(v):
+    if v >= 120:
+        return 0.10
+    if v <= 20:
+        return 0.17
+    for i in range(len(MU_TBL) - 1):
+        hi, mi = MU_TBL[i]
+        lo, ml = MU_TBL[i + 1]
+        if lo < v <= hi:
+            return mi
+    return 0.15
+
+def S_stop(v, t=2.5, phi=0.40, S0=5.0):
+    """停车视距：S=Vt/3.6 + V²/(254φ) + S0（JTG D20-2017 式7-6，不含纵坡i项）"""
+    return v * t / 3.6 + v * v / (254 * phi) + S0
+
+def S_over(v):
+    if v >= 80:
+        return 550.0
+    if v <= 20:
+        return 100.0
+    for i in range(len(S_OVER_TBL) - 1):
+        vh, sh = S_OVER_TBL[i]
+        vl, sl = S_OVER_TBL[i + 1]
+        if vl <= v < vh:
+            return sl + (v - vl) * (sh - sl) / (vh - vl)
+    return 200.0
+
+def h_need(R, S):
+    if R <= 0:
+        return 0
+    return R * (1 - math.cos(S / (2 * R)))
+
+def find_v85(c, units):
+    """按曲线中点匹配运行速度单元，取曲中点速度（小型车）"""
+    if c['zh'] is None or c['hz'] is None:
+        return None
+    cm = (c['zh'] + c['hz']) / 2
+    best = None
+    best_span = None
+    for u in units:
+        s0, s1 = st2num(u.get('start')), st2num(u.get('end'))
+        if s0 is None or s1 is None:
+            continue
+        if not (s0 - 1 <= cm <= s1 + 1):
+            continue
+        # 半径一致优先
+        uR = to_num(u.get('R'))
+        if uR is not None and abs(uR - c['R']) < 1.0:
+            return v85_mid(u)
+        span = s1 - s0
+        if best is None or (best_span is not None and span < best_span):
+            best = u
+            best_span = span
+    return v85_mid(best) if best else None
+
+def v85_mid(u):
+    """运行速度单元三段速度取曲中点（第二段）"""
+    s = str(u.get('v_small', ''))
+    parts = [float(x) for x in re.findall(r'[\d.]+', s)]
+    if len(parts) >= 2:
+        return parts[1]
+    return parts[0] if parts else 30.0
+
+def eval_sight(cfg, curves_raw, v85_units_up, v85_units_down):
+    """视距评价：小型/大型车停车视距、会车、超车；横净距法"""
+    Vd = cfg['design_speed']
+    xs = cfg.get('cross_section', {})
+    lane = xs.get('lane_width', 3.5)
+    shoulder = xs.get('shoulder_width', 0.75)
+    ditch = xs.get('ditch_width', 0.6)
+    platform = xs.get('platform_width', 1.0)
+    slope_ratio = xs.get('slope_ratio', 0.5)
+    eye_small = xs.get('eye_height_small', 1.2)
+    eye_big = xs.get('eye_height_big', 2.0)
+    t = cfg.get('reaction_time', 2.5)
+    phi = cfg.get('friction', 0.40)
+    S0 = cfg.get('safety_distance', 5.0)
+
+    # 固有横净距 = 行车道半宽 + 土路肩 + 边沟 + 碎落台 + 视高×坡率
+    H_small = lane / 2 + shoulder + ditch + platform + eye_small * slope_ratio
+    H_big = lane / 2 + shoulder + ditch + platform + eye_big * slope_ratio
+
+    # 核查对象：右转 R<=650
+    curves = []
+    for r in curves_raw:
+        R = to_num(r.get('R'))
+        if R is None:
+            continue
+        curves.append({'jd': str(r.get('jd', '')).strip(), 'dir': 'R' if '右' in str(r.get('angle', '')) else 'L',
+                       'R': R, 'ZH': str(r.get('ZH', '')).strip(), 'HZ': str(r.get('HZ', '')).strip(),
+                       'zh': st2num(r.get('ZH')), 'hz': st2num(r.get('HZ'))})
+    curves.sort(key=lambda c: c['zh'] if c['zh'] is not None else 0)
+    targets = [c for c in curves if c['dir'] == 'R' and c['R'] <= 650]
+
+    def build(units, key, H0, Sfunc):
+        rows, bad = [], 0
+        for c in targets:
+            v = find_v85(c, units) if key == 'small' else find_v85_big(c, units)
+            if v is None:
+                continue
+            S = Sfunc(v)
+            h = h_need(c['R'], S)
+            ok = h <= H0
+            if not ok:
+                bad += 1
+            rows.append({'jd': c['jd'], 'start': c['ZH'], 'end': c['HZ'], 'R': c['R'],
+                         'v': round(v, 1), 'S': round(S, 1), 'h': round(h, 2), 'ok': ok})
+        return rows, bad
+
+    def find_v85_big(c, units):
+        if c['zh'] is None or c['hz'] is None:
+            return None
+        cm = (c['zh'] + c['hz']) / 2
+        best = None
+        best_span = None
+        for u in units:
+            s0, s1 = st2num(u.get('start')), st2num(u.get('end'))
+            if s0 is None or s1 is None:
+                continue
+            if not (s0 - 1 <= cm <= s1 + 1):
+                continue
+            uR = to_num(u.get('R'))
+            if uR is not None and abs(uR - c['R']) < 1.0:
+                return v85_mid_big(u)
+            span = s1 - s0
+            if best is None or (best_span is not None and span < best_span):
+                best = u
+                best_span = span
+        return v85_mid_big(best) if best else None
+
+    def v85_mid_big(u):
+        s = str(u.get('v_big', ''))
+        parts = [float(x) for x in re.findall(r'[\d.]+', s)]
+        if len(parts) >= 2:
+            return parts[1]
+        return parts[0] if parts else 30.0
+
+    res = {
+        'n_checked': len(targets),
+        'H_small': round(H_small, 2),
+        'H_big': round(H_big, 2),
+        'params': {'t': t, 'phi': phi, 'S0': S0},
+        'warnings': [],
+        'tables': {},
+    }
+
+    if v85_units_up and v85_units_down:
+        sm_up, b_up = build(v85_units_up, 'small', H_small, lambda v: S_stop(v, t, phi, S0))
+        sm_dn, b_dn = build(v85_units_down, 'small', H_small, lambda v: S_stop(v, t, phi, S0))
+        bg_up, bb_up = build(v85_units_up, 'big', H_big, lambda v: S_stop(v, t, phi, S0))
+        bg_dn, bb_dn = build(v85_units_down, 'big', H_big, lambda v: S_stop(v, t, phi, S0))
+        hui_up, bh_up = build(v85_units_up, 'small', H_small, lambda v: S_stop(v, t, phi, S0) * 2)
+        hui_dn, bh_dn = build(v85_units_down, 'small', H_small, lambda v: S_stop(v, t, phi, S0) * 2)
+        ov_up, bo_up = build(v85_units_up, 'small', H_small, S_over)
+        ov_dn, bo_dn = build(v85_units_down, 'small', H_small, S_over)
+
+        res['small_stop'] = {'up': sm_up, 'down': sm_dn, 'bad_up': b_up, 'bad_down': b_dn}
+        res['big_stop'] = {'up': bg_up, 'down': bg_dn, 'bad_up': bb_up, 'bad_down': bb_dn}
+        res['meet'] = {'up': hui_up, 'down': hui_dn, 'bad_up': bh_up, 'bad_down': bh_dn}
+        res['overtake'] = {'up': ov_up, 'down': ov_dn, 'bad_up': bo_up, 'bad_down': bo_dn}
+
+        if b_up or b_dn:
+            res['warnings'].append(f"小型车停车视距不足：上行{b_up}处、下行{b_dn}处")
+        if bb_up or bb_dn:
+            res['warnings'].append(f"大型车停车视距不足：上行{bb_up}处、下行{bb_dn}处")
+        if bh_up or bh_dn:
+            res['warnings'].append(f"会车视距不足：上行{bh_up}处、下行{bh_dn}处")
+        if bo_up or bo_dn:
+            res['warnings'].append(f"超车视距不足：上行{bo_up}处、下行{bo_dn}处")
+    else:
+        # 无运行速度数据时，按设计速度查规范表值（JTG D20-2017 表7.9.2/7.9.3/7.9.4）
+        res['design_speed_sight'] = {
+            'S_stop': S_STOP_STD.get(Vd),
+            'S_meet': S_MEET_STD.get(Vd),
+            'S_over': S_OVER_TBL[0][1] if Vd >= S_OVER_TBL[0][0] else
+                      (S_OVER_TBL[-1][1] if Vd <= S_OVER_TBL[-1][0] else
+                       [s for v, s in S_OVER_TBL if v <= Vd][0]),
+        }
+
+    return res
+
+# ============ 3. 纵断面评价 ============
+
+def eval_vertical(cfg, vp_raw):
+    """
+    vp_raw: 变坡点序列 [{sta, h, R_convex, R_concave, T, slope}]
+    """
+    Vd = cfg['design_speed']
+    res = {'warnings': [], 'tables': {}}
+    pts = []
+    for r in vp_raw:
+        if not r.get('sta'):
+            continue
+        pts.append({
+            'sta': str(r['sta']).strip(),
+            's': st2num(r['sta']),
+            'h': to_num(r.get('h')),
+            'R_convex': to_num(r.get('R_convex')),
+            'R_concave': to_num(r.get('R_concave')),
+            'T': to_num(r.get('T')),
+            'slope': to_num(r.get('slope')),
+        })
+    pts.sort(key=lambda p: p['s'] or 0)
+
+    # ---- 3.1 纵坡坡度（相邻变坡点，优先用设计纵坡字段） ----
+    segs = []
+    for i in range(len(pts) - 1):
+        a, b = pts[i], pts[i + 1]
+        if a['s'] is None or b['s'] is None:
+            continue
+        L = b['s'] - a['s']
+        if L <= 0:
+            continue
+        # 优先使用设计纵坡字段（slope 属当前变坡点→下一变坡点段）
+        if a.get('slope') is not None:
+            g = a['slope']
+        elif a['h'] is not None and b['h'] is not None:
+            g = (b['h'] - a['h']) / L * 100
+        else:
+            g = 0
+        segs.append({'start': a['sta'], 'end': b['sta'], 'len': round(L, 1),
+                     'h0': a['h'], 'h1': b['h'], 'grade': round(g, 2)})
+    if not segs:
+        # 用斜率字段
+        for i in range(len(pts) - 1):
+            a, b = pts[i], pts[i + 1]
+            if a['s'] is None or b['s'] is None:
+                continue
+            segs.append({'start': a['sta'], 'end': b['sta'],
+                         'len': round((b['s'] - a['s']), 1),
+                         'grade': a.get('slope') if a.get('slope') is not None else 0})
+    res['grade_segs'] = segs
+    grades = [abs(s['grade']) for s in segs]
+    if grades:
+        max_g = max(grades)
+        g_std = dict(MAX_GRADE).get(Vd, 8)
+        res['max_grade'] = max_g
+        res['max_grade_std'] = g_std
+        res['max_grade_bad'] = [s for s in segs if abs(s['grade']) > g_std]
+        if res['max_grade_bad']:
+            res['warnings'].append(f"有{len(res['max_grade_bad'])}段纵坡超过最大纵坡{g_std}%")
+        # 坡长限制
+        grade_len_tbl = MAX_GRADE_LEN.get(Vd)
+        long_grade = []
+        if grade_len_tbl:
+            for s in segs:
+                for gl, lim in grade_len_tbl:
+                    if abs(s['grade']) >= gl and s['len'] > lim:
+                        long_grade.append({**s, 'limit': lim})
+                        break
+        res['grade_len_bad'] = long_grade
+        if long_grade:
+            res['warnings'].append(f"有{len(long_grade)}段纵坡坡长超过规范限制")
+
+    # ---- 3.2 竖曲线半径 ----
+    Rc = [p['R_convex'] for p in pts if p['R_convex']]
+    Ra = [p['R_concave'] for p in pts if p['R_concave']]
+    rv_g, rc_g = dict((v, (a, b)) for v, a, b in VCURVE_R).get(Vd, (700, 700))
+    res['vcurve_std'] = {'convex': rv_g, 'concave': rc_g}
+    if Rc:
+        res['vcurve_convex_min'] = min(Rc)
+        bad_c = [p['sta'] for p in pts if p['R_convex'] and p['R_convex'] < rv_g]
+        res['vcurve_convex_bad'] = bad_c
+        if bad_c:
+            res['warnings'].append(f"凸形竖曲线最小半径{min(Rc)}m小于规范一般值{rv_g}m")
+    if Ra:
+        res['vcurve_concave_min'] = min(Ra)
+        bad_a = [p['sta'] for p in pts if p['R_concave'] and p['R_concave'] < rc_g]
+        res['vcurve_concave_bad'] = bad_a
+        if bad_a:
+            res['warnings'].append(f"凹形竖曲线最小半径{min(Ra)}m小于规范一般值{rc_g}m")
+
+    # ---- 3.3 竖曲线长度 ----
+    if pts:
+        Tvals = [p['T'] for p in pts if p['T'] is not None]
+        if Tvals:
+            L_min = min(2 * t for t in Tvals)
+            std_l = dict(VCURVE_L).get(Vd, 90)
+            # 极限值：一般值的一半（40km/h: 90一般值/45极限值；实际按规范表8.6.2极限值取）
+            std_l_lim = {40: 35, 60: 60, 80: 100}.get(Vd, std_l // 2)
+            res['vcurve_len_min'] = round(L_min, 1)
+            res['vcurve_len_std'] = {'general': std_l, 'limit': std_l_lim}
+            if L_min < std_l_lim:
+                res['warnings'].append(f"竖曲线最小长度{L_min:.1f}m小于规范极限值{std_l_lim}m（一般值{std_l}m），建议核查优化")
+
+    # ---- 3.4 连续长上/下坡（由调用方传入说明或按高差/平均纵坡判定） ----
+    return res
+
+# ============ 4. 横断面评价 ============
+
+def eval_cross_section(cfg):
+    xs = cfg.get('cross_section', {})
+    Vd = cfg['design_speed']
+    res = {'warnings': [], 'tables': {}}
+    lane = xs.get('lane_width')
+    shoulder = xs.get('shoulder_width')
+    roadbed = xs.get('roadbed_width')
+    n_lane = xs.get('n_lane', 2)
+
+    res['cross_section'] = {
+        'roadbed_width': roadbed,
+        'lane_width': lane,
+        'shoulder_width': shoulder,
+        'composition': f"{shoulder}（土路肩）+{lane}（行车道）+{lane}（行车道）+{shoulder}（土路肩）" if lane and shoulder else None,
+    }
+    # 二级公路行车道/路肩标准（JTG D20-2017 表6.2.1，Vd=40/60/80）
+    std = {40: {'lane': 3.5, 'shoulder': 0.75},
+           60: {'lane': 3.75, 'shoulder': 0.75},
+           80: {'lane': 3.75, 'shoulder': 1.50}}[Vd] if Vd in (40, 60, 80) else None
+    if std and lane is not None and shoulder is not None:
+        res['lane_bad'] = lane < std['lane']
+        res['shoulder_bad'] = shoulder < std['shoulder']
+        res['cross_std'] = std
+        if res['lane_bad'] or res['shoulder_bad']:
+            msg = []
+            if res['lane_bad']:
+                msg.append(f"行车道宽{lane}m小于规范一般值{std['lane']}m")
+            if res['shoulder_bad']:
+                msg.append(f"土路肩宽{shoulder}m小于规范一般值{std['shoulder']}m")
+            res['warnings'].append("；".join(msg))
+    return res
+
+# ============ 主流程 ============
+
+def run(input_path, out_path=None, report_path=None):
+    with open(input_path, encoding='utf-8') as f:
+        cfg = json.load(f)
+
+    # 将 project 字段提升到顶层（design_speed 等供评价函数使用）
+    ecfg = dict(cfg)
+    if isinstance(cfg.get('project'), dict):
+        ecfg.update(cfg['project'])
+
+    res = {
+        'project': cfg.get('project', {}),
+        'eval': {},
+        'warnings': [],
+    }
+    # 1. 平面
+    hres = eval_horizontal(ecfg, cfg.get('horizontal_curves', []),
+                           cfg.get('v85_units_up'), cfg.get('v85_units_down'))
+    res['eval']['horizontal'] = hres
+    res['warnings'] += ['[平面] ' + w for w in hres['warnings']]
+
+    # 2. 视距
+    sres = eval_sight(ecfg, cfg.get('horizontal_curves', []),
+                      cfg.get('v85_units_up'), cfg.get('v85_units_down'))
+    res['eval']['sight'] = sres
+    res['warnings'] += ['[视距] ' + w for w in sres['warnings']]
+
+    # 3. 纵断面
+    vres = eval_vertical(ecfg, cfg.get('vertical_points', []))
+    res['eval']['vertical'] = vres
+    res['warnings'] += ['[纵断面] ' + w for w in vres['warnings']]
+
+    # 4. 横断面
+    xres = eval_cross_section(ecfg)
+    res['eval']['cross_section'] = xres
+    res['warnings'] += ['[横断面] ' + w for w in xres['warnings']]
+
+    if out_path:
+        with open(out_path, 'w', encoding='utf-8') as f:
+            json.dump(res, f, ensure_ascii=False, indent=2)
+    if report_path:
+        md = build_report(cfg, res)
+        with open(report_path, 'w', encoding='utf-8') as f:
+            f.write(md)
+    return res
+
+def build_report(cfg, res):
+    """生成 Markdown 评价报告"""
+    p = cfg.get('project', {})
+    Vd = p.get('design_speed')
+    lines = []
+    A = lines.append
+    A(f"# 公路项目路线设计安全性评价报告（工具生成）")
+    A("")
+    A(f"## 项目概况")
+    A("")
+    A(f"- 项目名称：{p.get('name', '-')}")
+    A(f"- 公路等级：{p.get('road_class', '-')}；设计速度：{Vd}km/h")
+    A(f"- 依据规范：{p.get('spec', 'JTG D20-2017 / JTG B05-2015')}")
+    A("")
+    if res['warnings']:
+        A("## ⚠️ 警示清单")
+        A("")
+        for w in res['warnings']:
+            A(f"- **{w}**")
+        A("")
+    h = res['eval'].get('horizontal', {})
+    A("## 1 运行平面")
+    A("")
+    if h.get('max_straight'):
+        A(f"- 直线段：{h['n_curves'] - 1}段；最大直线长度 {h['max_straight']['L']}m（{h['max_straight']['jd_a']}→{h['max_straight']['jd_b']}），"
+          f"长直线控制值 {h.get('long_line_limit')}m（20V），长直线超标 {len(h.get('long_line_bad', []))} 处")
+    A(f"- 平曲线：{h['n_curves']}条；最小半径核查（设计速度）：极限值 {h.get('R_design', {}).get('limit')}m，低于极限值 {len(h.get('R_below_limit', []))} 处")
+    if h.get('lc'):
+        A(f"- 平曲线长度：最小 {h['lc']['min']}m、最大 {h['lc']['max']}m、总长 {h['lc']['total']}m；"
+          f"低于极限值（{h.get('lc_min_std', {}).get('limit')}m）{len(h.get('lc_below_limit', []))} 处")
+    A(f"- 缓和曲线最小长度：{h.get('ls_min')}m")
+    A(f"- 小转角（≤7°）：{len(h.get('small_angle', []))}处，不满足 {len(h.get('small_angle_bad', []))} 处")
+    A(f"- 回头曲线：{len(h.get('switchback', []))}处")
+    A(f"- S形衔接：{len(h.get('s_ok', []))}组满足；卵形衔接：{len(h.get('o_ok', []))}组满足、{len(h.get('o_bad', []))}组不满足")
+    if h.get('r_v85_bad'):
+        A(f"- 运行速度核查：{len(h['r_v85_bad'])}处平曲线半径不满足")
+    A("")
+    s = res['eval'].get('sight', {})
+    A("## 2 视距")
+    A("")
+    if s.get('design_speed_sight'):
+        d = s['design_speed_sight']
+        A(f"- 按设计速度 {Vd}km/h：停车视距 {d['S_stop']}m、会车视距 {d['S_meet']}m、超车视距 {d['S_over']}m")
+    else:
+        A(f"- 固有横净距：小型车 {s.get('H_small')}m、大型车 {s.get('H_big')}m（核查对象：右转R≤650m曲线 {s.get('n_checked')}条）")
+        A(f"- 小型车停车视距不足：上行 {s.get('small_stop', {}).get('bad_up', 0)} 处、下行 {s.get('small_stop', {}).get('bad_down', 0)} 处")
+        A(f"- 大型车停车视距不足：上行 {s.get('big_stop', {}).get('bad_up', 0)} 处、下行 {s.get('big_stop', {}).get('bad_down', 0)} 处")
+        A(f"- 会车视距不足：上行 {s.get('meet', {}).get('bad_up', 0)} 处、下行 {s.get('meet', {}).get('bad_down', 0)} 处")
+        A(f"- 超车视距不足：上行 {s.get('overtake', {}).get('bad_up', 0)} 处、下行 {s.get('overtake', {}).get('bad_down', 0)} 处")
+    A("")
+    v = res['eval'].get('vertical', {})
+    A("## 3 纵断面")
+    A("")
+    if v.get('max_grade'):
+        A(f"- 最大纵坡：{v['max_grade']}%（规范一般值 {v.get('max_grade_std')}%），超标 {len(v.get('max_grade_bad', []))} 段")
+    if v.get('grade_len_bad'):
+        A(f"- 坡长超标：{len(v['grade_len_bad'])} 段")
+    if v.get('vcurve_convex_min'):
+        A(f"- 凸形竖曲线最小半径：{v['vcurve_convex_min']}m（规范一般值 {v.get('vcurve_std', {}).get('convex')}m）")
+    if v.get('vcurve_concave_min'):
+        A(f"- 凹形竖曲线最小半径：{v['vcurve_concave_min']}m（规范一般值 {v.get('vcurve_std', {}).get('concave')}m）")
+    A("")
+    x = res['eval'].get('cross_section', {})
+    A("## 4 横断面")
+    A("")
+    cs = x.get('cross_section', {})
+    if cs.get('composition'):
+        A(f"- 断面组成：{cs['composition']}；路基宽度 {cs.get('roadbed_width')}m")
+    if x.get('lane_bad') or x.get('shoulder_bad'):
+        A(f"- ⚠️ 行车道/路肩宽度不满足规范一般值（{x.get('cross_std')}）")
+    A("")
+    A("---")
+    A("")
+    A("> 本报告由《公路项目路线设计评价小工具》自动生成，供编制正式评价报告参考。")
+    return "\n".join(lines)
+
+# ============ CLI ============
+
+def main():
+    ap = argparse.ArgumentParser(description='公路项目路线设计评价小工具')
+    ap.add_argument('input', help='输入JSON文件（见 templates/input_template.json）')
+    ap.add_argument('-o', '--out', default=None, help='输出结果JSON路径')
+    ap.add_argument('-r', '--report', default=None, help='输出Markdown报告路径')
+    args = ap.parse_args()
+    res = run(args.input, args.out, args.report)
+    print("===== 评价结论 =====")
+    for w in res['warnings']:
+        print("  ⚠", w)
+    if not res['warnings']:
+        print("  全部核查项满足规范要求。")
+    print()
+    print("输出:", args.out or '(仅打印)', "| 报告:", args.report or '(未生成)')
+
+if __name__ == '__main__':
+    main()

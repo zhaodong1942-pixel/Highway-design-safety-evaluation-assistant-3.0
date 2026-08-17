@@ -1,0 +1,371 @@
+/* 公路项目安全性评价报告编制小助手 - 前端逻辑 */
+(function () {
+  "use strict";
+
+  let pid = null;
+  let busy = false;
+
+  const $ = (sel) => document.querySelector(sel);
+  const $$ = (sel) => document.querySelectorAll(sel);
+
+  const ALL_CATS = ["doc", "table", "template", "skill"];
+  const API_CAT = {
+    doc: "data", table: "data",
+    template: "template", skill: "skill",
+  };
+
+  // ============ 初始化 ============
+  async function init() {
+    checkHealth();
+    try {
+      const r = await fetch("/api/project", { method: "POST" });
+      pid = (await r.json()).pid;
+      refreshGenButtons();
+    } catch (e) {
+      markDot("err");
+    }
+  }
+
+  async function checkHealth() {
+    const dot = $("#serverDot");
+    try {
+      const r = await fetch("/api/health");
+      markDot(r.ok ? "ok" : "err");
+    } catch (e) {
+      markDot("err");
+    }
+  }
+
+  function markDot(state) {
+    const d = $("#serverDot");
+    if (!d) return;
+    d.className = "server-dot" + (state ? " " + state : "");
+  }
+
+  // ============ 上传 ============
+  function bindUploads() {
+    $$(".upload-card").forEach((card) => {
+      const cat = card.dataset.cat;
+      const input = card.querySelector(".file-input");
+      const btn = card.querySelector(".btn-upload");
+      if (!input || !btn) return;
+      btn.addEventListener("click", () => input.click());
+      input.addEventListener("change", () => {
+        if (input.files.length) upload(cat, input.files, card);
+      });
+    });
+  }
+
+  async function upload(cat, files, card) {
+    if (!pid) return;
+    card.classList.add("uploading");
+    const fd = new FormData();
+    fd.append("pid", pid);
+    fd.append("category", API_CAT[cat] || "data");
+    for (const f of files) fd.append("files", f);
+    try {
+      const r = await fetch("/api/upload", { method: "POST", body: fd });
+      if (!r.ok) {
+        const j = await r.json().catch(() => ({}));
+        throw new Error(j.error || "上传失败");
+      }
+      const j = await r.json().catch(() => ({}));
+      if (j.parse_error) {
+        alert("⚠ 文件已保存，但数据解析失败：\n" + (j.parse_error.split("\n")[0] || "格式不支持")
+          + "\n\n提示：系统仅支持 .docx / .xlsx 新版格式，.doc / .xls 请先用 Word / Excel 另存为转换后再上传。");
+      }
+      refreshUploadSummary();
+    } catch (e) {
+      alert("上传失败：" + e.message);
+    } finally {
+      card.classList.remove("uploading");
+    }
+  }
+
+  async function refreshUploadSummary() {
+    if (!pid) return;
+    try {
+      const r = await fetch("/api/project/" + pid);
+      const j = await r.json();
+      const files = j.files || {};
+      const names = Object.keys(files);
+      // 每个上传分类显示状态
+      ALL_CATS.forEach((cat) => {
+        const state = $(`.upload-state[data-state="${cat}"]`);
+        if (!state) return;
+        const catFiles = names.filter((n) => files[n].category === API_CAT[cat]);
+        if (catFiles.length === 0) {
+          state.classList.remove("done");
+          state.textContent = "尚未选择文件";
+        } else {
+          state.classList.add("done");
+          state.textContent = "已上传 " + catFiles.length + " 份";
+        }
+      });
+      // 总览
+      const sum = $("#uploadSummary");
+      if (names.length === 0) {
+        sum.classList.add("hidden");
+      } else {
+        sum.classList.remove("hidden");
+        $("#uploadCount").textContent = names.length;
+        const ul = $("#fileNames");
+        ul.innerHTML = "";
+        names.forEach((n) => {
+          const li = document.createElement("li");
+          li.textContent = n;
+          li.title = n;
+          ul.appendChild(li);
+        });
+      }
+    } catch (e) { /* 忽略 */ }
+  }
+
+  // ============ 表单 ============
+  function collectForm() {
+    const m = (id) => { const el = $("#" + id); return el ? el.value.trim() : ""; };
+    return {
+      project_name: m("f_project_name"),
+      consultant: m("f_consultant"),
+      project_no: m("f_project_no"),
+      design_speed: m("f_design_speed"),
+      route_length: m("f_route_length"),
+      start_stake: m("f_start_stake"),
+      end_stake: m("f_end_stake"),
+      design_stage: m("f_eval_stage"),
+      eval_stage: m("f_eval_stage"),
+      traffic_volume: m("f_traffic_volume"),
+      work_time: m("f_work_time"),
+      report_date: m("f_report_date"),
+    };
+  }
+
+  function bindExtras() {
+    $("#btnToggleExtra").addEventListener("click", () => {
+      $("#extraFields").classList.toggle("hidden");
+      $("#btnToggleExtra").textContent =
+        $("#extraFields").classList.contains("hidden")
+          ? "更多信息（可选）" : "收起更多信息";
+    });
+    $("#btnToggleMore").addEventListener("click", () => {
+      $("#moreFiles").classList.toggle("hidden");
+      $("#btnToggleMore").textContent =
+        $("#moreFiles").classList.contains("hidden")
+          ? "更多资料（可选）" : "收起更多资料";
+    });
+    $("#btnConfirmInfo").addEventListener("click", () => {
+      const f = collectForm();
+      if (!f.project_name) {
+        alert("请先填写项目名称");
+        $("#f_project_name").focus();
+        return;
+      }
+      alert("已确认项目信息：\n  项目：" + f.project_name
+        + (f.consultant ? "\n  咨询单位：" + f.consultant : "")
+        + (f.design_speed ? "\n  设计速度：" + f.design_speed + " km/h" : ""));
+    });
+  }
+
+  // ============ 生成（两阶段：分章 Markdown → 完整报告） ============
+  function bindGen() {
+    $("#btnGenMd").addEventListener("click", generateChapters);
+    $("#btnGenDocx").addEventListener("click", assembleDocx);
+  }
+
+  function setGenBusy(flag) {
+    const mdBtn = $("#btnGenMd");
+    const dxBtn = $("#btnGenDocx");
+    mdBtn.disabled = flag;
+    dxBtn.disabled = flag;
+    mdBtn.classList.toggle("generating", flag);
+    dxBtn.classList.toggle("generating", flag);
+  }
+
+  // ---- 阶段1：生成分章 Markdown ----
+  async function generateChapters() {
+    if (busy) return;
+    const form = collectForm();
+    if (!form.project_name) {
+      alert("请先填写项目名称");
+      $("#f_project_name").focus();
+      return;
+    }
+    busy = true;
+    setGenBusy(true);
+    const mdBtn = $("#btnGenMd");
+    const oldLabel = mdBtn.querySelector(".btn-label").textContent;
+    mdBtn.querySelector(".btn-label").textContent = "⏳ 生成中…";
+    $("#progressArea").classList.remove("hidden");
+    $("#errorArea").classList.add("hidden");
+    $("#resultArea").classList.add("hidden");
+    setProgress(8, "正在提交分章生成任务…");
+
+    const fd = new FormData();
+    fd.append("pid", pid);
+    fd.append("form_json", JSON.stringify(form));
+    try {
+      const r = await fetch("/api/generate_chapters", { method: "POST", body: fd });
+      const j = await r.json();
+      if (!r.ok) throw new Error(j.error || "分章生成失败");
+      setProgress(100, j.status === "already_ready" ? "分章已就绪（缓存命中）" : "12 章分章生成完成");
+      // 阶段1 直接展示分章 md 下载列表（DOCX/全文需再点「一键生成」合并）
+      renderChapterList(j.chapters || []);
+      const dlDocx = $("#dlDocx"), dlFull = $("#dlFullMd");
+      dlDocx.href = "#";
+      dlDocx.textContent = "📘 完整 DOCX 请点「一键生成安全性评价报告」";
+      dlFull.href = "#";
+      dlFull.textContent = "📝 全文 Markdown 合并后提供下载";
+      $("#resultArea").classList.remove("hidden");
+      $("#resultArea").scrollIntoView({ behavior: "smooth", block: "nearest" });
+      const dtl = document.querySelector(".chapters-detail");
+      if (dtl) dtl.open = true;
+      await refreshGenButtons();
+    } catch (e) {
+      setProgress(0, "");
+      $("#errorArea").classList.remove("hidden");
+      $("#errorArea").textContent = "❌ " + e.message;
+    } finally {
+      busy = false;
+      setGenBusy(false);
+      mdBtn.querySelector(".btn-label").textContent = oldLabel;
+      refreshGenButtons();
+    }
+  }
+
+  // ---- 阶段2：合并分章 → 完整报告（DOCX + 全文 MD + ZIP） ----
+  async function assembleDocx() {
+    if (busy) return;
+    busy = true;
+    setGenBusy(true);
+    const dxBtn = $("#btnGenDocx");
+    const oldLabel = dxBtn.querySelector(".btn-label").textContent;
+    dxBtn.querySelector(".btn-label").textContent = "⏳ 合并生成中…";
+    $("#progressArea").classList.remove("hidden");
+    $("#errorArea").classList.add("hidden");
+    $("#resultArea").classList.add("hidden");
+    setProgress(10, "正在合并分章并生成 DOCX…");
+
+    const fd = new FormData();
+    fd.append("pid", pid);
+    try {
+      const r = await fetch("/api/assemble_docx", { method: "POST", body: fd });
+      const j = await r.json();
+      if (!r.ok) throw new Error(j.error || "完整报告生成失败");
+      setProgress(100, "完整报告已生成");
+      renderResult(j);
+      $("#resultArea").scrollIntoView({ behavior: "smooth", block: "nearest" });
+    } catch (e) {
+      setProgress(0, "");
+      $("#errorArea").classList.remove("hidden");
+      $("#errorArea").textContent = "❌ " + e.message;
+    } finally {
+      busy = false;
+      setGenBusy(false);
+      dxBtn.querySelector(".btn-label").textContent = oldLabel;
+      refreshGenButtons();
+    }
+  }
+
+  // ---- 根据分章状态刷新两个按钮的可用性（边界处理） ----
+  async function refreshGenButtons() {
+    if (!pid) return;
+    try {
+      const r = await fetch("/api/project/" + pid);
+      const j = await r.json();
+      const files = j.files || {};
+      const hasData = Object.values(files).some((f) => f.category === "data");
+      const ready = j.chapters_ready || {};
+      const cnt = Object.values(ready).filter((v) => v && v.ok).length;
+      const stale = !!j.chapters_stale;
+      const mdBtn = $("#btnGenMd");
+      const dxBtn = $("#btnGenDocx");
+      // 阶段1：未上传基础资料时禁用
+      mdBtn.disabled = !hasData || busy;
+      mdBtn.title = hasData ? "生成/重新生成 12 章分章 Markdown" : "请先上传基础资料";
+      // 阶段2：需 12 章分章就绪且缓存未失效
+      const dxDisabled = busy || !hasData || stale || cnt < 12;
+      dxBtn.disabled = dxDisabled;
+      dxBtn.title = dxDisabled
+        ? (!hasData ? "请先上传基础资料"
+           : (stale ? "基础资料已更新，请先重新生成分章"
+              : "分章尚未全部生成（" + cnt + "/12），请先点击「分章 Markdown」"))
+        : "点击合并生成完整 DOCX 报告";
+      // 分章状态徽章
+      const badge = $("#chapterBadge");
+      if (badge) badge.textContent = cnt + "/12" + (stale ? " ⚠ 资料已更新" : "");
+    } catch (e) { /* 忽略 */ }
+    refreshGenButtons();
+  }
+
+  function setProgress(pct, text) {
+    $("#progressFill").style.width = pct + "%";
+    $("#progressText").textContent = text || "";
+  }
+
+  function renderChapterList(chapters) {
+    const ul = $("#chapterList");
+    ul.innerHTML = "";
+    const enc = encodeURIComponent(pid);
+    (chapters || []).forEach((c) => {
+      const li = document.createElement("li");
+      li.innerHTML =
+        "<span>第" + c.no + "章 " + esc(c.title) + "</span>" +
+        '<a class="dl-chapter" href="/api/download/' + enc + '?kind=chapter&chapter=' +
+        encodeURIComponent(c.file) + '">下载</a>';
+      ul.appendChild(li);
+    });
+  }
+
+  function renderResult(j) {
+    $("#resultArea").classList.remove("hidden");
+    const enc = encodeURIComponent(pid);
+    $("#dlDocx").href = "/api/download/" + enc + "?kind=docx";
+    $("#dlFullMd").href = "/api/download/" + enc + "?kind=full_md";
+    renderChapterList(j.chapters);
+
+    const note = $("#v85Note");
+    if (j.v85_ok === true) {
+      note.className = "v85-note ok";
+      note.textContent = "✔ 运行速度 V85 计算成功：第 4 章协调性评价与第 12 章附表已按 JTG B05—2015 附录 B.4 自动生成。";
+    } else if (j.v85_ok === false) {
+      note.className = "v85-note warn";
+      note.textContent = "⚠ 运行速度计算未完成：" + (j.v85_error || "未知原因")
+        + "。第 4 章/第 12 章已留占位，请补充上传转角表与纵坡竖曲线表（xlsx）后重新生成。";
+    } else {
+      note.className = "v85-note";
+      note.textContent = "";
+    }
+    // 技能调用状态
+    const skillBox = document.createElement("div");
+    if (j.skills_used && j.skills_used.length) {
+      skillBox.className = "v85-note ok";
+      skillBox.textContent = "🧩 已调用分章技能：第 " + j.skills_used.join("、") + " 章（路线/路侧/桥梁/隧道/平面交叉/交通工程设施）。";
+    } else {
+      skillBox.className = "v85-note warn";
+      skillBox.textContent = "🧩 未调用分章技能，相关章节由内置模型生成。";
+    }
+    note.parentNode.insertBefore(skillBox, note.nextSibling);
+    if (j.skills_failed && j.skills_failed.length) {
+      const warn = document.createElement("div");
+      warn.className = "v85-note warn";
+      warn.textContent = "⚠ 以下章节技能执行失败（已回退内置生成）：第 " + j.skills_failed.join("、") + " 章。";
+      note.parentNode.insertBefore(warn, note.nextSibling);
+    }
+    $("#resultArea").scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }
+
+  // ============ 工具 ============
+  function esc(s) {
+    return String(s).replace(/[&<>"']/g, (c) => ({
+      "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+    }[c]));
+  }
+
+  // ============ 启动 ============
+  document.addEventListener("DOMContentLoaded", () => {
+    bindUploads();
+    bindExtras();
+    bindGen();
+    init();
+  });
+})();

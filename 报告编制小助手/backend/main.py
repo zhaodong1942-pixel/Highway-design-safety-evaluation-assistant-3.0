@@ -1,0 +1,495 @@
+# -*- coding: utf-8 -*-
+"""公路项目安全性评价报告编制小助手 - 后端服务（FastAPI）
+
+启动：python main.py  （默认 http://127.0.0.1:8015）
+"""
+import json
+import os
+import sys
+import traceback
+import zipfile
+
+BASE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, BASE)
+
+from fastapi import FastAPI, File, Form, UploadFile
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+import uvicorn
+
+from config import FRONTEND_DIR, HOST, PORT
+import storage
+from engine import data_model, chapters
+from engine.calcs import run_v85
+from generator import md_gen, docx_gen
+
+app = FastAPI(title="公路项目安全性评价报告编制小助手")
+
+# 静态前端
+app.mount("/static", StaticFiles(directory=FRONTEND_DIR), name="static")
+
+
+@app.get("/")
+def index():
+    return FileResponse(os.path.join(FRONTEND_DIR, "index.html"))
+
+
+@app.get("/api/health")
+def health():
+    return {"status": "ok", "service": "公路项目安全性评价报告编制小助手"}
+
+
+# ---------------- 项目会话 ----------------
+@app.post("/api/project")
+def create_project():
+    pid = storage.new_project()
+    return {"pid": pid}
+
+
+@app.get("/api/project/{pid}")
+def project_status(pid: str):
+    meta = storage.get_meta(pid)
+    if not meta:
+        return JSONResponse({"error": "项目会话不存在"}, status_code=404)
+    ready, stale, upver = storage.get_chapters_ready(pid)
+    return {
+        "pid": pid,
+        "status": meta.get("status"),
+        "project_name": meta.get("project_name", ""),
+        "files": storage.list_uploads(pid),
+        "parse": meta.get("parse"),
+        "output": meta.get("output"),
+        "chapters_ready": ready,
+        "chapters_stale": stale,
+        "upload_version": upver,
+        "progress": meta.get("progress", ""),
+        "progress_ratio": meta.get("progress_ratio", 0),
+    }
+
+
+@app.get("/api/projects")
+def list_projects():
+    return {"projects": storage.list_projects()}
+
+
+# ---------------- 文件上传 ----------------
+@app.post("/api/upload")
+async def upload_files(pid: str = Form(...), category: str = Form(...),
+                       files: list[UploadFile] = File(...)):
+    meta = storage.get_meta(pid)
+    if not meta:
+        return JSONResponse({"error": "项目会话不存在"}, status_code=404)
+    saved = []
+    for f in files:
+        if not f.filename:
+            continue
+        content = await f.read()
+        path = storage.save_upload(pid, category, f.filename, content)
+        saved.append({"filename": f.filename, "category": category, "path": path, "size": len(content)})
+    # 数据文件上传后自动做一次参数解析（不阻塞，仅当存在数据文件时）
+    parse_result = None
+    parse_error = None
+    if category == "data":
+        try:
+            parse_result = _run_parse(pid)
+        except Exception:
+            parse_error = traceback.format_exc(limit=3)
+            traceback.print_exc()
+    return {"saved": saved, "parse": parse_result, "parse_error": parse_error}
+
+
+def _run_parse(pid):
+    """解析上传的基础数据 → project_data 摘要"""
+    uploads = storage.list_uploads(pid, "data")
+    files = {k: v["path"] for k, v in uploads.items()}
+    data = data_model.extract_project_data(files)
+    # 摘要（去掉内部结构）
+    summary = {k: v for k, v in data.items() if not k.startswith("_")}
+    for key in ("bridges", "tunnels", "junctions"):
+        if key in summary:
+            summary[key] = len(summary[key])
+    storage.set_meta(pid, parse=summary)
+    return summary
+
+
+def _prepare_context(pid, form):
+    """两阶段共用的前置步骤：解析表单、提取基础数据、V85 计算。
+
+    返回 (files, data, v85_result, root, md_dir, out_dir, skill_dir)
+    """
+    root = storage.project_root(pid)
+    md_dir = os.path.join(root, "md")
+    out_dir = os.path.join(root, "output")
+    skill_dir = os.path.join(root, "skills_work")
+    os.makedirs(md_dir, exist_ok=True)
+    os.makedirs(out_dir, exist_ok=True)
+    uploads = storage.list_uploads(pid, "data")
+    files = {k: v["path"] for k, v in uploads.items()}
+    data = data_model.extract_project_data(files)
+    # 表单字段合并（表单优先）
+    for k, v in form.items():
+        if v not in (None, "") and str(v).strip():
+            data[k] = str(v).strip()
+    # 运行速度 V85 计算
+    v85_result = {"ok": False, "error": None}
+    plan_sheets = data.get("plan_sheets") or []
+    grade_sheets = data.get("grade_sheets") or []
+    if plan_sheets and grade_sheets:
+        ds = float(data.get("design_speed") or 40)
+        end_stake = _parse_end_stake(data.get("end_stake"))
+        if end_stake is None:
+            end_stake = _route_length_m(data.get("route_length"))
+        if end_stake:
+            v85_result = run_v85(plan_sheets, grade_sheets, ds, end_stake)
+        else:
+            v85_result["error"] = "无法确定路线终点桩号/全长（请在表单中填写路线全长或终点桩号）"
+    else:
+        v85_result["error"] = "未上传直线曲线转角表或纵坡竖曲线表（xlsx）"
+    data["_v85"] = v85_result
+    return files, data, v85_result, root, md_dir, out_dir, skill_dir
+
+
+# ---------------- 一键生成 ----------------
+@app.post("/api/generate")
+def generate(pid: str = Form(...), form_json: str = Form("{}")):
+    meta = storage.get_meta(pid)
+    if not meta:
+        return JSONResponse({"error": "项目会话不存在"}, status_code=404)
+    try:
+        form = json.loads(form_json)
+    except json.JSONDecodeError:
+        return JSONResponse({"error": "表单数据格式错误"}, status_code=400)
+
+    root = storage.project_root(pid)
+    md_dir = os.path.join(root, "md")
+    out_dir = os.path.join(root, "output")
+    os.makedirs(md_dir, exist_ok=True)
+    os.makedirs(out_dir, exist_ok=True)
+    storage.set_meta(pid, status="generating")
+
+    def progress(msg, ratio=0.5):
+        storage.set_meta(pid, progress=msg, progress_ratio=ratio)
+
+    try:
+        # 1+2. 解析表单、提取基础数据、V85 计算（两阶段共用）
+        progress("解析基础资料…", 0.15)
+        files, data, v85_result, root, md_dir, out_dir, skill_dir = _prepare_context(pid, form)
+        progress("运行速度 V85 计算…", 0.35)
+
+        # 3. 逐章生成 md（第5~10章优先调用分章技能脚本）
+        progress("逐章生成 md（调用分章技能）…", 0.6)
+        ch_results = chapters.generate_all(
+            data.get("project_name", ""), data, form, v85_result, md_dir,
+            progress, files=files, skill_work_dir=skill_dir)
+        skill_used = [c["no"] for c in ch_results if c.get("skill")]
+        skill_failed = [c["no"] for c in ch_results
+                        if c["no"] in (5, 6, 7, 8, 9, 10) and not c.get("skill")]
+        # 第1~3章一致性校验结果（generate_all 已自动执行，未配置 golden 时为 None）
+        consistency = next((c.get("consistency") for c in ch_results
+                            if c.get("consistency")), None)
+
+        # 4. 汇总全文 md
+        progress("汇总全文…", 0.85)
+        project_name = form.get("project_name") or data.get("project_name") or "公路项目"
+        full_md = os.path.join(out_dir, "%s_安全性评价报告_全文.md" % project_name)
+        md_gen.build_full_md(project_name, ch_results, full_md,
+                             report_date=form.get("report_date", ""),
+                             stage=form.get("eval_stage", ""))
+
+        # 5. 生成 docx：模板基底优先（用户上传模板 > 默认模板），失败回退从零构建
+        progress("生成 Word 文档（模板基底）…", 0.95)
+        docx_path = os.path.join(out_dir, "%s_安全性评价报告.docx" % project_name)
+        md_files = [os.path.join(md_dir, c["file"]) for c in ch_results]
+        tpl = None
+        up_tpl = storage.list_uploads(pid, "template")
+        if up_tpl:
+            tpl = list(up_tpl.values())[0]["path"]
+        else:
+            from config import DEFAULT_TEMPLATE
+            if os.path.exists(DEFAULT_TEMPLATE):
+                tpl = DEFAULT_TEMPLATE
+        used_template = False
+        if tpl and all(os.path.exists(f) for f in md_files):
+            # 填空法优先（template_fill_docx：保留模板骨架，仅填充红色标记位置，
+            # 格式 100% 对齐模板）；异常回退重建法 template_to_docx，再失败回退从零构建。
+            try:
+                docx_gen.template_fill_docx(
+                    md_files, docx_path, tpl,
+                    project_name=form.get("project_name") or data.get("project_name") or "",
+                    consultant=form.get("consultant") or "",
+                    report_date=form.get("report_date") or "",
+                    design_stage=form.get("design_stage") or "",
+                    project_no=form.get("project_no") or "",
+                    design_speed=form.get("design_speed") or data.get("design_speed") or "40")
+                used_template = True
+                print("模板填空法合成成功")
+            except Exception as e:
+                print("模板填空法失败，回退重建法: %s" % e)
+                try:
+                    docx_gen.template_to_docx(
+                        md_files, docx_path, tpl,
+                        project_name=form.get("project_name") or data.get("project_name") or "",
+                        consultant=form.get("consultant") or "",
+                        report_date=form.get("report_date") or "",
+                        design_stage=form.get("design_stage") or "",
+                        project_no=form.get("project_no") or "")
+                    used_template = True
+                except Exception as e2:
+                    print("重建法也失败，回退从零构建: %s" % e2)
+        if not used_template:
+            with open(full_md, encoding="utf-8") as f:
+                full_text = f.read()
+            docx_gen.markdown_to_docx(full_text, docx_path, project_title=project_name)
+
+        # 缓存分章状态（供两阶段"完整报告"按钮复用，避免重复计算）
+        storage.set_chapters_ready(pid, ch_results)
+        storage.set_meta(pid, status="done", project_name=project_name, form=form,
+                         v85_ok=v85_result.get("ok"), v85_error=v85_result.get("error"),
+                         output={"docx": docx_path, "full_md": full_md,
+                                 "chapters": [c["file"] for c in ch_results],
+                                 "skills_used": skill_used,
+                                 "skills_failed": skill_failed,
+                                 "consistency": consistency,
+                                 "template_mode": "template" if used_template else "from_scratch"})
+        return {
+            "status": "done",
+            "docx": docx_path,
+            "full_md": full_md,
+            "chapters": [{"no": c["no"], "title": c["title"], "file": c["file"]} for c in ch_results],
+            "v85_ok": v85_result.get("ok"),
+            "v85_error": v85_result.get("error"),
+            "skills_used": skill_used,
+            "skills_failed": skill_failed,
+            "consistency": consistency,
+            "template_mode": "template" if used_template else "from_scratch",
+        }
+    except Exception:
+        traceback.print_exc()
+        storage.set_meta(pid, status="error")
+        return JSONResponse({"error": "生成失败：%s" % traceback.format_exc(limit=3)}, status_code=500)
+
+
+# ---------------- 两阶段生成：分章 Markdown（阶段1） ----------------
+@app.post("/api/generate_chapters")
+def generate_chapters(pid: str = Form(...), form_json: str = Form("{}"),
+                            force: bool = Form(False)):
+    """阶段1：仅生成 12 章分章 md + MDSS 校验，不合并、不生成 DOCX。
+
+    缓存命中（12 章均已生成且基础资料未变、未强制）→ 直接返回 already_ready，不重算。
+    """
+    meta = storage.get_meta(pid)
+    if not meta:
+        return JSONResponse({"error": "项目会话不存在"}, status_code=404)
+    try:
+        form = json.loads(form_json)
+    except json.JSONDecodeError:
+        return JSONResponse({"error": "表单数据格式错误"}, status_code=400)
+    if not storage.list_uploads(pid, "data"):
+        return JSONResponse({"error": "未上传基础资料，无法生成分章"}, status_code=400)
+
+    def progress(msg, ratio=0.5):
+        storage.set_meta(pid, progress=msg, progress_ratio=ratio)
+
+    try:
+        # 缓存命中检查
+        ready, stale, upver = storage.get_chapters_ready(pid)
+        if not force and not stale and ready and all(v.get("ok") for v in ready.values()):
+            return {"status": "already_ready",
+                    "chapters": [{"no": int(k), "title": ready[k].get("title", ""),
+                                  "file": os.path.basename(ready[k]["path"])}
+                                 for k in sorted(ready, key=int)]}
+
+        storage.set_meta(pid, status="generating")
+        progress("解析基础资料…", 0.15)
+        files, data, v85_result, root, md_dir, out_dir, skill_dir = _prepare_context(pid, form)
+        progress("逐章生成 md（调用分章技能）…", 0.6)
+        ch_results = chapters.generate_all(
+            data.get("project_name", ""), data, form, v85_result, md_dir,
+            progress, files=files, skill_work_dir=skill_dir)
+        ready = storage.set_chapters_ready(pid, ch_results)
+        project_name = form.get("project_name") or data.get("project_name") or "公路项目"
+        storage.set_meta(pid, status="chapters_ready", project_name=project_name, form=form,
+                         v85_ok=v85_result.get("ok"), v85_error=v85_result.get("error"),
+                         progress="分章生成完成", progress_ratio=1.0)
+        return {"status": "chapters_ready",
+                "chapters": [{"no": int(k), "title": ready[k].get("title", ""),
+                              "file": os.path.basename(ready[k]["path"])}
+                             for k in sorted(ready, key=int)]}
+    except Exception:
+        traceback.print_exc()
+        storage.set_meta(pid, status="error", progress="分章生成失败")
+        return JSONResponse({"error": "分章生成失败：%s" % traceback.format_exc(limit=3)},
+                            status_code=500)
+
+
+# ---------------- 两阶段生成：完整报告（阶段2：合并 + DOCX） ----------------
+@app.post("/api/assemble_docx")
+def assemble_docx(pid: str = Form(...)):
+    """阶段2：读取已生成的分章 md → 合并全文 MD → DOCX（模板基底）→ ZIP。
+
+    边界：分章未全部生成 → 400；基础资料已更新（版本失效）→ 409。
+    不重新计算 V85 / 不重跑技能，仅文件 I/O + 模板合成（避免重复计算）。
+    """
+    meta = storage.get_meta(pid)
+    if not meta:
+        return JSONResponse({"error": "项目会话不存在"}, status_code=404)
+
+    ready, stale, _ = storage.get_chapters_ready(pid)
+    if stale and ready:
+        return JSONResponse({"error": "基础资料已更新，请先重新生成分章"}, status_code=409)
+    missing = [no for no in range(1, 13) if not ready.get(str(no), {}).get("ok")]
+    if missing:
+        return JSONResponse(
+            {"error": "分章尚未生成：%s（请先点击“分章 Markdown”按钮）"
+             % "、".join("第%d章" % n for n in missing)}, status_code=400)
+
+    root = storage.project_root(pid)
+    out_dir = os.path.join(root, "output")
+    os.makedirs(out_dir, exist_ok=True)
+    form = meta.get("form") or {}
+    project_name = meta.get("project_name") or form.get("project_name") or "公路项目"
+    md_files = [ready[str(no)]["path"] for no in range(1, 13)]
+
+    try:
+        # 1. 从分章 md 重建章节列表（严格按第1~12章顺序）
+        ch_results = []
+        for no in range(1, 13):
+            r = ready[str(no)]
+            with open(r["path"], encoding="utf-8") as f:
+                ch_results.append({"no": no, "title": r.get("title", ""),
+                                   "md": f.read(), "file": os.path.basename(r["path"])})
+        # 2. 汇总全文 md
+        full_md = os.path.join(out_dir, "%s_安全性评价报告_全文.md" % project_name)
+        md_gen.build_full_md(project_name, ch_results, full_md,
+                             report_date=form.get("report_date", ""),
+                             stage=form.get("eval_stage", ""))
+        # 3. DOCX：模板基底优先（用户上传模板 > 默认模板），失败回退从零构建
+        docx_path = os.path.join(out_dir, "%s_安全性评价报告.docx" % project_name)
+        tpl = None
+        up_tpl = storage.list_uploads(pid, "template")
+        if up_tpl:
+            tpl = list(up_tpl.values())[0]["path"]
+        else:
+            from config import DEFAULT_TEMPLATE
+            if os.path.exists(DEFAULT_TEMPLATE):
+                tpl = DEFAULT_TEMPLATE
+        used_template = False
+        if tpl and all(os.path.exists(f) for f in md_files):
+            try:
+                docx_gen.template_fill_docx(
+                    md_files, docx_path, tpl,
+                    project_name=project_name,
+                    consultant=form.get("consultant") or "",
+                    report_date=form.get("report_date") or "",
+                    design_stage=form.get("design_stage") or "",
+                    project_no=form.get("project_no") or "",
+                    design_speed=form.get("design_speed") or data.get("design_speed") or "40")
+                used_template = True
+                print("assemble_docx: 模板填空法合成成功")
+            except Exception as e:
+                print("模板填空法失败，回退重建法: %s" % e)
+                try:
+                    docx_gen.template_to_docx(
+                        md_files, docx_path, tpl,
+                        project_name=project_name,
+                        consultant=form.get("consultant") or "",
+                        report_date=form.get("report_date") or "",
+                        design_stage=form.get("design_stage") or "",
+                        project_no=form.get("project_no") or "")
+                    used_template = True
+                except Exception as e2:
+                    print("重建法也失败，回退从零构建: %s" % e2)
+        if not used_template:
+            with open(full_md, encoding="utf-8") as f:
+                md_text = f.read()
+            docx_gen.markdown_to_docx(md_text, docx_path, project_title=project_name)
+        # 4. 分章 ZIP
+        zip_path = os.path.join(out_dir, "%s_分章压缩包.zip" % project_name)
+        with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
+            for p in md_files:
+                zf.write(p, os.path.basename(p))
+        storage.set_meta(pid, status="done",
+                         output={"docx": docx_path, "full_md": full_md, "zip": zip_path,
+                                 "chapters": [os.path.basename(p) for p in md_files],
+                                 "template_mode": "template" if used_template else "from_scratch"},
+                         progress="完整报告已生成", progress_ratio=1.0)
+        # 返回结构化章节 + V85/技能状态（供前端结果区展示，不重新计算）
+        ch_list = [{"no": no, "title": ready[str(no)].get("title", ""),
+                    "file": os.path.basename(ready[str(no)]["path"])} for no in range(1, 13)]
+        skills_used = [no for no in range(1, 13) if ready[str(no)].get("skill")]
+        skills_failed = [no for no in (5, 6, 7, 8, 9, 10) if not ready[str(no)].get("skill")]
+        return {"status": "done", "docx": docx_path, "full_md": full_md, "zip": zip_path,
+                "chapters": ch_list,
+                "v85_ok": meta.get("v85_ok"), "v85_error": meta.get("v85_error"),
+                "skills_used": skills_used, "skills_failed": skills_failed,
+                "template_mode": "template" if used_template else "from_scratch"}
+    except Exception:
+        traceback.print_exc()
+        storage.set_meta(pid, status="error", progress="完整报告生成失败")
+        return JSONResponse({"error": "完整报告生成失败：%s" % traceback.format_exc(limit=3)},
+                            status_code=500)
+
+
+def _parse_end_stake(s):
+    """'K27+227.319' → 27227.319；纯数字 → 直接返回"""
+    if not s:
+        return None
+    s = str(s).strip()
+    if s.lower().startswith("k"):
+        s = s[1:]
+        if "+" in s:
+            a, b = s.split("+")
+            try:
+                return int(a) * 1000 + float(b)
+            except ValueError:
+                return None
+    try:
+        return float(s)
+    except ValueError:
+        return None
+
+
+def _route_length_m(s):
+    """'27.270' km → 27270 m"""
+    if not s:
+        return None
+    try:
+        return float(s) * 1000
+    except (TypeError, ValueError):
+        return None
+
+
+# ---------------- 下载 ----------------
+@app.get("/api/download/{pid}")
+def download(pid: str, kind: str = "docx", chapter: str = ""):
+    meta = storage.get_meta(pid)
+    if not meta:
+        return JSONResponse({"error": "项目会话不存在"}, status_code=404)
+    out = meta.get("output", {})
+    if kind == "docx":
+        if meta.get("status") != "done":
+            return JSONResponse({"error": "完整报告尚未生成"}, status_code=404)
+        path = out.get("docx")
+    elif kind == "full_md":
+        if meta.get("status") != "done":
+            return JSONResponse({"error": "完整报告尚未生成"}, status_code=404)
+        path = out.get("full_md")
+    elif kind == "chapter":
+        md_dir = os.path.join(storage.project_root(pid), "md")
+        path = os.path.join(md_dir, os.path.basename(chapter))
+        if not os.path.exists(path):
+            return JSONResponse({"error": "章节文件不存在"}, status_code=404)
+    else:
+        return JSONResponse({"error": "未知下载类型"}, status_code=400)
+    if not path or not os.path.exists(path):
+        return JSONResponse({"error": "文件不存在"}, status_code=404)
+    return FileResponse(path, filename=os.path.basename(path))
+
+
+if __name__ == "__main__":
+    print("=" * 60)
+    print("  公路项目安全性评价报告编制小助手")
+    print("  服务地址: http://%s:%d" % (HOST, PORT))
+    print("  按 Ctrl+C 停止服务")
+    print("=" * 60)
+    uvicorn.run(app, host=HOST, port=PORT, log_level="info")
