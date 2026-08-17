@@ -5,6 +5,7 @@ _serve_*.log
 .workbuddy_tmp_pid.txt
 __pycache__/
 *.pyc
+*.bak
 node_modules/
 
 # ===== 报告编制小助手：仅排除运行时数据/产物，源码默认纳入 =====
