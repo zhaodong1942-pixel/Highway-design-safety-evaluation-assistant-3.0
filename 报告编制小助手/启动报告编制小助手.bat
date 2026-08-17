@@ -1,27 +1,26 @@
 @echo off
-chcp 65001 >nul
-title å…¬è·¯é¡¹ç›®å®‰å…¨æ€§è¯„ä»·æŠ¥å‘Šç¼–åˆ¶å°åŠ©æ‰‹
+title ¹«Â·ÏîÄ¿°²È«ĞÔÆÀ¼Û±¨¸æ±àÖÆĞ¡ÖúÊÖ
 cd /d %~dp0backend
 
 set VENV_PY=%USERPROFILE%\.workbuddy\binaries\python\envs\default\Scripts\python.exe
 
 echo ============================================================
-echo   å…¬è·¯é¡¹ç›®å®‰å…¨æ€§è¯„ä»·æŠ¥å‘Šç¼–åˆ¶å°åŠ©æ‰‹
-echo   å¯åŠ¨åç«¯æœåŠ¡...
-echo   æµè§ˆå™¨è®¿é—®: http://127.0.0.1:8015
-echo   å…³é—­æœ¬çª—å£å³åœæ­¢æœåŠ¡
+echo   ¹«Â·ÏîÄ¿°²È«ĞÔÆÀ¼Û±¨¸æ±àÖÆĞ¡ÖúÊÖ
+echo   Æô¶¯ºó¶Ë·şÎñ...
+echo   ä¯ÀÀÆ÷·ÃÎÊ: http://127.0.0.1:8015
+echo   ¹Ø±Õ±¾´°¿Ú¼´Í£Ö¹·şÎñ
 echo ============================================================
 echo.
 
 if exist "%VENV_PY%" (
     "%VENV_PY%" -m pip show fastapi >nul 2>&1
     if errorlevel 1 (
-        echo [é¦–æ¬¡è¿è¡Œ] å®‰è£…ä¾èµ– fastapi/uvicorn/python-docx/openpyxl/pdfplumber ...
+        echo [Ê×´ÎÔËĞĞ] °²×°ÒÀÀµ fastapi/uvicorn/python-docx/openpyxl/pdfplumber ...
         "%VENV_PY%" -m pip install fastapi uvicorn python-multipart python-docx openpyxl pdfplumber pypdf -q
     )
     "%VENV_PY%" main.py
 ) else (
-    echo [æç¤º] æœªæ‰¾åˆ°æ‰˜ç®¡ Python ç¯å¢ƒï¼Œå°è¯•ä½¿ç”¨ç³»ç»Ÿ Python...
+    echo [ÌáÊ¾] Î´ÕÒµ½ÍĞ¹Ü Python »·¾³£¬³¢ÊÔÊ¹ÓÃÏµÍ³ Python...
     python main.py
 )
 

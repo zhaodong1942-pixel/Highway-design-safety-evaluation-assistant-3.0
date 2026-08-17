@@ -1,0 +1,2 @@
+# 保持 Windows 批处理文件换行符为 CRLF，防止 Git 自动转换导致编码/执行异常
+*.bat text eol=crlf
