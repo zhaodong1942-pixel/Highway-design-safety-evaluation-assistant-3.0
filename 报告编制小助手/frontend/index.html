@@ -46,8 +46,8 @@
           <input type="text" id="f_consultant" placeholder="请输入咨询单位名称" />
         </label>
         <label class="field">
-          <span>项目号（封面右上角）</span>
-          <input type="text" id="f_project_no" placeholder="如：260309" />
+          <span>报告编制日期</span>
+          <input type="text" id="f_report_date" placeholder="如：2026年8月10日" />
         </label>
         <label class="field">
           <span>设计速度（km/h）</span>
@@ -61,6 +61,15 @@
           </select>
         </label>
         <label class="field">
+          <span>公路等级</span>
+          <select id="f_road_class">
+            <option value="一级公路">一级公路</option>
+            <option value="二级公路" selected>二级公路</option>
+            <option value="三级公路">三级公路</option>
+            <option value="四级公路">四级公路</option>
+          </select>
+        </label>
+        <label class="field">
           <span>评价阶段</span>
           <select id="f_eval_stage">
             <option value="施工图设计阶段">施工图设计阶段</option>
@@ -68,17 +77,13 @@
             <option>工可阶段</option>
           </select>
         </label>
-        <label class="field">
-          <span>报告编制日期</span>
-          <input type="text" id="f_report_date" placeholder="如：2026年8月10日" />
-        </label>
       </form>
       <div class="form-actions">
         <button type="button" class="btn-secondary" id="btnToggleExtra">更多信息（可选）</button>
         <button type="button" class="btn-primary" id="btnConfirmInfo">确认项目信息</button>
       </div>
 
-      <!-- 折叠：扩展字段 -->
+      <!-- 折叠：扩展字段（栋哥 2026-08-20：2 排 × 3 列共 6 个信息，项目号移到最后） -->
       <div id="extraFields" class="extra-fields hidden">
         <div class="form-row">
           <label class="field"><span>路线全长（km）</span>
@@ -97,6 +102,9 @@
           </label>
           <label class="field"><span>评价工作起止</span>
             <input type="text" id="f_work_time" placeholder="如：2026年4月—2026年7月" />
+          </label>
+          <label class="field"><span>项目号（封面右上角）</span>
+            <input type="text" id="f_project_no" placeholder="如：260309" />
           </label>
         </div>
       </div>

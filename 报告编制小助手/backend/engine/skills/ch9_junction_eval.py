@@ -48,6 +48,7 @@ import sys
 DEFAULTS = {
     "project": "G000PTXZZZZ公路改扩建工程",
     "design_speed": 40,      # 设计速度 km/h（用于安全交叉停车视距查表）
+    "road_class": "二级公路",  # 公路等级（动态，从网页端表单/基础数据传入）
     "total_length": 27270,   # 路线全长 m（用于平均间距计算）
     "min_spacing": 300,      # 平面交叉最小间距标准 m（二级公路集散300/干线500，以设计说明为准）
     "junctions": [],         # 交叉口明细（见文件头格式说明）
@@ -274,6 +275,7 @@ def build_report_paragraphs(params, stats, spacing, angle, sight):
     """生成"平面交叉"章节报告段落片段（概况/间距核查/交角核查/通视三角区）。"""
     p = {}
     proj = params.get("project", "")
+    rc = params.get("road_class") or "二级公路"
     min_spacing = params.get("min_spacing", 300)
 
     # 概况段
@@ -366,6 +368,7 @@ def build_chapter_md(result, params):
     - 格式：数字与单位间不加空格（40km/h）、表格分隔行 | --- |、桩号 K0+000～K0+097.367
     """
     project = params.get("project", "")
+    rc = params.get("road_class") or "二级公路"
     # 标题补齐完整报告名（golden 为"项目名+两阶段施工图设计安全性评价报告"）
     if project and "评价报告" not in project:
         title = project + "两阶段施工图设计安全性评价报告"
@@ -438,7 +441,7 @@ def build_chapter_md(result, params):
 
 ## 平面交叉概况
 
-本项目为二级公路，工程技术标准决定其路线交叉系统主要采用平面交叉形式。平面交叉作为公路交通组织的关键节点，其设计质量直接影响道路通行效率、交通安全水平以及整条公路乃至区域路网的综合运营效益。根据设计资料，本项目平面交叉设置如下表所示：
+本项目为{rc}，工程技术标准决定其路线交叉系统主要采用平面交叉形式。平面交叉作为公路交通组织的关键节点，其设计质量直接影响道路通行效率、交通安全水平以及整条公路乃至区域路网的综合运营效益。根据设计资料，本项目平面交叉设置如下表所示：
 
 **表9.1-1 平面交叉一览表**
 
@@ -462,7 +465,7 @@ def build_chapter_md(result, params):
 | 二级公路（集散） | 严格限制 | 限制 | 限制 | 允许 | — |
 | 三级、四级公路 | 严格限制 | 限制 | 限制 | 允许 | 允许 |
 
-本项目为二级公路，平面交叉均与二级及以下等级公路或等外道路相交，符合上表关于平面交叉设置的规定。
+本项目为{rc}，平面交叉均与二级及以下等级公路或等外道路相交，符合上表关于平面交叉设置的规定。
 
 《公路路线设计规范》（JTG D20—2017）第10.1.7条规定：
 
@@ -479,7 +482,7 @@ def build_chapter_md(result, params):
 
 一级公路、二级公路作为集散公路时，应合理设置平面交叉，通过支路合并等措施，减少平面交叉的数量。
 
-本项目为二级公路，平面交叉最小间距按不小于{min_spacing:.0f}m控制。设计说明明确：本项目设计基本能满足规范要求，个别路段由于原老路已经存在的叉口较多，间距不足{min_spacing:.0f}m的路口采用道口搭接的方式，以方便沿线居民出行。
+本项目为{rc}，平面交叉最小间距按不小于{min_spacing:.0f}m控制。设计说明明确：本项目设计基本能满足规范要求，个别路段由于原老路已经存在的叉口较多，间距不足{min_spacing:.0f}m的路口采用道口搭接的方式，以方便沿线居民出行。
 
 经核查，本项目全线（左右侧）共设置平面交叉及道口搭接{s['total']}处，平均间距约{sp['avg_spacing']:.0f}m；若除开{s['jigengdao_count']}处机耕道，则平均间距为约{sp['avg_spacing_no_jgd']:.0f}m；本项目{s['plane_count']}处平面交叉中，相邻平面交叉最小间距为{min_desc}，其余相邻平面交叉间距均不小于{min_spacing:.0f}m，基本满足上表平面交叉最小间距的要求；沿线间距不足{min_spacing:.0f}m的路口均采用道口搭接方式处理，大部分为等外道路机耕道、通组道路，建议有条件时对距离较近的平面交叉实施归并，若确实存在困难时，则应通过交通标志加强警示。
 
@@ -571,6 +574,10 @@ def parse_xlsx(path, sheet=None):
 
     表头需包含：序号、中心桩号、位置、交叉类型、连接方式、岔道宽度、交角、被交叉路线。
     兼容列名变化（交角（度）/交角、被交叉路线(等级)/被交叉路线 等）。
+    2026-08-20 扩展支持 S6-2「平面交叉及道口搭接工程数量表」实际 6 列变体：
+    序号/桩号/被交道路/交叉形式/交叉角度/与本项目建前后关系
+    （映射：桩号→中心桩号、交叉形式→交叉类型、交叉角度→交角、
+     被交道路→被交叉路线、与本项目建前后关系→连接方式；位置/岔道宽度留空）
     """
     try:
         from openpyxl import load_workbook
@@ -588,35 +595,37 @@ def parse_xlsx(path, sheet=None):
         if not any(vals):
             continue
         if "序号" not in headers:
-            # 表头识别：任一行出现"序号"+"中心桩号"列名即视为表头行
+            # 表头识别：任一行出现"序号"且含"中心桩号"或"桩号"列名即视为表头行
             for ci, v in enumerate(vals):
-                if v in ("序号", "中心桩号", "位置", "交叉类型", "连接方式"):
+                if v in ("序号", "中心桩号", "桩号", "位置", "交叉类型", "交叉形式",
+                         "连接方式", "被交叉路线", "被交道路", "与本项目建前后关系"):
                     headers[v] = ci
                 elif v.startswith("岔道宽度"):
                     headers["岔道宽度"] = ci
-                elif v.startswith("交角"):
-                    headers["交角"] = ci
-                elif v.startswith("被交叉路线"):
-                    headers["被交叉路线"] = ci
-            if "序号" in headers and "中心桩号" in headers:
+                elif v.startswith("交角") or v.startswith("交叉角度"):
+                    headers.setdefault("交角", ci)
+            if "序号" in headers and ("中心桩号" in headers or "桩号" in headers):
                 continue
         # 数据行：以序号开头且为数字；跳过列号辅助行（交叉类型列为纯数字）
         if vals and re.fullmatch(r'\d+', vals[0]):
-            def get(col):
-                ci = headers.get(col)
-                return vals[ci] if ci is not None and ci < len(vals) else ""
-            type_val = get("交叉类型")
+            def get(*cols):
+                for col in cols:
+                    ci = headers.get(col)
+                    if ci is not None and ci < len(vals):
+                        return vals[ci]
+                return ""
+            type_val = get("交叉类型", "交叉形式")
             if type_val and re.fullmatch(r'\d+(?:\.\d+)?', type_val):
                 continue
             rows.append({
                 "seq": get("序号"),
-                "station": get("中心桩号"),
+                "station": get("中心桩号", "桩号"),
                 "side": get("位置"),
-                "type": get("交叉类型"),
-                "connect": get("连接方式"),
+                "type": get("交叉类型", "交叉形式"),
+                "connect": get("连接方式", "与本项目建前后关系"),
                 "width": get("岔道宽度"),
-                "angle": get("交角"),
-                "road": get("被交叉路线"),
+                "angle": get("交角", "交叉角度"),
+                "road": get("被交叉路线", "被交道路"),
             })
     return rows
 
@@ -688,6 +697,7 @@ def main():
     parser = argparse.ArgumentParser(description="公路项目交叉设计评价计算工具")
     parser.add_argument("--project", default=DEFAULTS["project"], help="项目名称")
     parser.add_argument("--design-speed", type=int, default=DEFAULTS["design_speed"], help="设计速度 km/h")
+    parser.add_argument("--road-class", default=DEFAULTS["road_class"], help="公路等级（如：二级公路/三级公路）")
     parser.add_argument("--total-length", type=float, default=DEFAULTS["total_length"], help="路线全长 m")
     parser.add_argument("--min-spacing", type=float, default=DEFAULTS["min_spacing"], help="平面交叉最小间距标准 m")
     parser.add_argument("--junctions-json", help="交叉口明细 JSON 文件路径")
@@ -703,6 +713,7 @@ def main():
     params.update({
         "project": args.project,
         "design_speed": args.design_speed,
+        "road_class": args.road_class,
         "total_length": args.total_length,
         "min_spacing": args.min_spacing,
     })

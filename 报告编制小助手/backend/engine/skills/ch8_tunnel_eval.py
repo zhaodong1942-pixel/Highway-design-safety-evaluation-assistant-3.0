@@ -340,54 +340,33 @@ def parse_tunnel_table(xlsx_path):
     return tunnels
 
 
+def _v85():
+    """延迟加载上级 v85_engine（智能 QZ/纵坡列定位 + HZ fallback，统一解析口径）"""
+    import sys as _sys
+    import os as _os
+    _p = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "..")
+    if _p not in _sys.path:
+        _sys.path.insert(0, _p)
+    from v85_engine import (parse_horizontal as _ph,
+                            _locate_grade_cols as _lgc)
+    return _ph, _lgc
+
+
 def parse_horizontal(xlsx_path):
-    """解析 S2-4 直线曲线转角表，返回主曲线列表 [{jd,R,Ls1,Ls2,ZH,HY,QZ,YH,HZ,angle}]"""
-    sheets = parse_xlsx(xlsx_path)
-    sheet = None
-    for name, rows in sheets.items():
-        if find_header_row(rows, ['交点', '半径']) is not None:
-            sheet = rows
-            break
-    if sheet is None:
-        return []
-    hr = find_header_row(sheet, ['交点'])
-    curves = []
-    for row in sheet[hr + 1:]:
-        if not row or len(row) < 18:
-            continue
-        jd = str(row[0]).strip()
-        if not jd or jd in ('交点号',):
-            continue
-        r_raw = str(row[5]).strip() if len(row) > 5 else ''
-        if not r_raw or r_raw in ('圆曲线半径R（米）', 'R'):
-            continue
-        try:
-            R = float(r_raw)
-        except ValueError:
-            continue
-        if R <= 0:
-            continue
-        try:
-            zh = st2m(row[13]) if len(row) > 13 else None
-            hy = st2m(row[14]) if len(row) > 14 else None
-            qz = st2m(row[15]) if len(row) > 15 else None
-            yh = st2m(row[16]) if len(row) > 16 else None
-            hz = st2m(row[17]) if len(row) > 17 else None
-        except (ValueError, TypeError):
-            zh = hy = qz = yh = hz = None
-        if zh is None or hz is None:
-            continue
-        ls1 = float(str(row[6]).strip()) if len(row) > 6 and str(row[6]).strip() else 0
-        ls2 = float(str(row[7]).strip()) if len(row) > 7 and str(row[7]).strip() else 0
-        angle = str(row[4]).strip() if len(row) > 4 else ''
-        azimuth = str(row[20]).strip() if len(row) > 20 else ''
-        curves.append({
-            'jd': jd, 'R': R, 'Ls1': ls1, 'Ls2': ls2,
-            'ZH': zh, 'HY': hy, 'QZ': qz, 'YH': yh, 'HZ': hz,
-            'angle': angle, 'azimuth': azimuth,
+    """解析 S2-4 直线曲线转角表 → 主曲线列表（复用 v85_engine 智能解析：
+    多行表头/列编号行/直线段行过滤 + HZ 缺失 fallback）
+    返回 [{jd,R,Ls1,Ls2,ZH,HY,QZ,YH,HZ,angle,azimuth}]
+    """
+    _ph, _ = _v85()
+    out = []
+    for c in _ph(xlsx_path):
+        out.append({
+            'jd': c['jd'], 'R': c['R'], 'Ls1': c['ls1'], 'Ls2': c['ls2'],
+            'ZH': c['zh'], 'HY': c['hy'], 'QZ': c['qz'], 'YH': c['yh'],
+            'HZ': c['hz'], 'angle': c.get('angle', ''), 'azimuth': '',
         })
-    curves.sort(key=lambda c: c['ZH'])
-    return curves
+    out.sort(key=lambda c: c['ZH'])
+    return out
 
 
 def locate_plane(curves, p):
@@ -415,6 +394,8 @@ def parse_vertical(xlsx_path):
     if sheet is None:
         return []
     hr = find_header_row(sheet, ['变坡点'])
+    _, _lgc = _v85()
+    plus_col, minus_col = _lgc(sheet)  # 智能定位 '+ / −' 纵坡列
     points = []
     for i in range(hr + 1, len(sheet) - 1):
         row = sheet[i]
@@ -432,10 +413,10 @@ def parse_vertical(xlsx_path):
         T = str(row[5]).strip() if len(row) > 5 else ''
         grade = ''
         next_st = None
-        # 纵坡在下一行（i+1）
-        if i + 1 < len(sheet) and len(sheet[i + 1]) >= 9:
-            g_plus = str(sheet[i + 1][7]).strip() if len(sheet[i + 1]) > 7 else ''
-            g_minus = str(sheet[i + 1][8]).strip() if len(sheet[i + 1]) > 8 else ''
+        # 纵坡在下一行（i+1），列位智能定位
+        if i + 1 < len(sheet) and max(plus_col, minus_col) < len(sheet[i + 1]):
+            g_plus = str(sheet[i + 1][plus_col]).strip() if plus_col < len(sheet[i + 1]) else ''
+            g_minus = str(sheet[i + 1][minus_col]).strip() if minus_col < len(sheet[i + 1]) else ''
             if g_plus:
                 grade = '+' + g_plus if not g_plus.startswith(('+', '-')) else g_plus
             elif g_minus:

@@ -66,55 +66,15 @@ def run_v85(plan_sheets, grade_sheets, design_speed, end_stake, start_stake=0.0)
 
 
 def _parse_zt_rows(rows):
-    """按通用表列索引约定解析转角表 rows（与 v85_engine.parse_horizontal 一致）"""
-    curves = []
-    for r in rows[2:]:
-        if len(r) < 18 or not r[0].strip() or not r[5].strip():
-            continue
-        try:
-            R = float(r[5])
-        except (TypeError, ValueError):
-            continue
-        zh, hz = v85.parse_stake(r[13]), v85.parse_stake(r[17])
-        if zh is None or hz is None:
-            continue
-        curves.append({
-            "jd": r[0].strip(), "R": R,
-            "ls1": float(r[6]) if r[6].strip() else 0,
-            "ls2": float(r[7]) if r[7].strip() else 0,
-            "zh": zh, "hy": v85.parse_stake(r[14]), "qz": v85.parse_stake(r[15]),
-            "yh": v85.parse_stake(r[16]), "hz": hz, "L": hz - zh,
-        })
-    curves.sort(key=lambda c: c["zh"])
-    return curves
+    """按通用表解析转角表 rows（与 v85_engine.parse_horizontal_rows 一致：
+    智能 QZ 列定位 + HZ fallback，兼容多行表头/列编号行/直线段行）"""
+    return v85.parse_horizontal_rows(rows)
 
 
 def _parse_zg_rows(rows):
-    """按通用表列索引约定解析纵坡表 rows（与 v85_engine.parse_vertical 一致）"""
-    import re as _re
-    stakes = []
-    i = 1
-    while i < len(rows):
-        row = rows[i]
-        if len(row) < 3 or not _re.match(r"K\d+\+", str(row[1]).strip()):
-            i += 1
-            continue
-        p = v85.parse_stake(row[1])
-        grade = None
-        if i + 1 < len(rows):
-            nxt = rows[i + 1]
-            if len(nxt) >= 10:
-                for g in (nxt[7], nxt[8]):
-                    if g is not None and str(g).strip():
-                        try:
-                            grade = float(g)
-                            break
-                        except (TypeError, ValueError):
-                            pass
-        stakes.append({"p": p, "grade": grade})
-        i += 2
-    stakes.sort(key=lambda s: s["p"])
-    return stakes
+    """按通用表解析纵坡表 rows（与 v85_engine.parse_vertical_rows 一致：
+    智能 '+/-' 纵坡列定位）"""
+    return v85.parse_vertical_rows(rows)
 
 
 def _v85_params(design_speed):

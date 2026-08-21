@@ -32,22 +32,6 @@ STAGE_ANNOUNCE = (
     "评价方法包括经验分析法、安全检查清单法、运行速度协调性分析法等。"
 )
 
-# ---- 项目建设意义长版补充（对齐 golden 加强版，标准政策文字，不依赖项目数据） ----
-POLICY_CTJGQ_2STEP = (
-    "2019年中共中央、国务院印发了《交通强国建设纲要》，交通强国大体上要分两步走：第一步，2020年到2035年，"
-    "中国基本建成交通强国，进入世界交通强国的行列；第二步，2036年到本世纪中叶，全面建成交通强国，"
-    "使中国进入世界交通强国的前列。"
-)
-POLICY_3D_NET = (
-    "为加快建设交通强国，构建现代化高质量国家综合立体交通网，支撑现代化经济体系和社会主义现代化强国建设，"
-    "2021年2月，中共中央、国务院印发了《国家综合立体交通网规划纲要（2021—2035年）》，提出加快建设高效率"
-    "国家综合立体交通网骨架，以京津冀、长三角、粤港澳大湾区和成渝地区双城经济圈4个地区作为极，构建"
-    "“6轴、7廊、8通道”国家综合立体交通网主骨架布局。2022年7月，经国务院批准同意，国家发展改革委、"
-    "交通运输部联合印发了《国家公路网规划（2022-2035）》，规划提出：到2035年，全国公路总规模约46.1万公里，"
-    "其中国家高速公路约16.2万公里，普通国道约29.9万公里，基本建成覆盖广泛、功能完备、集约高效、绿色智能、"
-    "安全可靠的现代化高质量国家公路网。"
-)
-
 EVAL_PURPOSES = [
     "对施工图设计中同路线、路侧、桥梁、隧道、平面交叉、交通工程及沿线设施进行全面的安全性评价工作，找出影响行车安全的潜在因素并进行识别和分析；",
     "为完善施工图设计，提出改善措施和优化建议；",
@@ -117,13 +101,33 @@ TECH_ROUTE_P2 = (
 
 OTHER_NOTE = "本文所述，上行方向为桩号由小至大方向，反之则为下行方向。"
 
-# 二级公路设计服务水平下的最大服务交通量（表2.3-3）
-SERVICE_TABLE = [
-    ["设计速度（km/h）", "基准通行能力(pcu/h)", "不准超车区比例（%）", "v/C", "设计服务水平下的最大服务交通量(pcu/h)"],
-    ["80", "2800", "＜30", "0.64", "1800"],
-    ["60", "1400", "30～70", "0.48", "650"],
-    ["40", "1300", "＞70", "0.35", "450"],
-]
+# D20-2017 表3.6.1 二级、三级公路设计服务水平下的最大服务交通量（按公路等级分表）
+# 原文（2026-08-19 对照规范全文核实）：
+#   二级 80→1800（基准2800, 不准超车<30%, v/C=0.64）
+#   二级 60→650（基准1400, 30~70%, v/C=0.48）
+#   二级 40→450（基准1300, >70%, v/C=0.35）
+#   三级 40→700（基准1300, <30%, v/C=0.54）
+#   三级 30→400（基准1200, >70%, v/C=0.35）
+# 四级公路 D20-2017 表3.2.1 设计服务水平为"—"，不要求服务水平评价，报告只作文字说明。
+SERVICE_TABLE = {
+    "二级": {
+        "title": "二级公路设计服务水平下的最大服务交通量",
+        "rows": [
+            ["80", "2800", "＜30", "0.64", "1800"],
+            ["60", "1400", "30～70", "0.48", "650"],
+            ["40", "1300", "＞70", "0.35", "450"],
+        ],
+    },
+    "三级": {
+        "title": "三级公路设计服务水平下的最大服务交通量",
+        "rows": [
+            ["40", "1300", "＜30", "0.54", "700"],
+            ["30", "1200", "＞70", "0.35", "400"],
+        ],
+    },
+}
+SERVICE_TABLE_HEADER = ["设计速度（km/h）", "基准通行能力(pcu/h)", "不准超车区比例（%）", "v/C",
+                        "设计服务水平下的最大服务交通量(pcu/h)"]
 
 # 车型折算系数（表2.3-4）
 VEHICLE_COEF_TABLE = [
@@ -182,14 +186,8 @@ def gen_ch1(p):
     # 1.1.1 项目建设意义
     lines.append("### 项目建设意义\n")
     sig = p.get("significance", "")
-    # 长版增强（对齐 golden 加强版）：significance 输入含【政策短版句+项目定位+老路状况】，
-    # 若缺《交通强国建设纲要》两步走与《国家综合立体交通网规划纲要》等标准政策补充段，则在
-    # 第一段（政策句）后插入长版文字（栋哥反馈：网页端生成的政策描述比提示词版短）。
-    if sig and "两步走" not in sig:
-        _paras = [s for s in sig.split("\n\n") if s.strip()]
-        if _paras:
-            sig = (_paras[0] + "\n\n" + POLICY_CTJGQ_2STEP + "\n\n" + POLICY_3D_NET
-                   + ("\n\n" + "\n\n".join(_paras[1:]) if len(_paras) > 1 else ""))
+    # 项目建设意义仅保留从基础数据（S1-2 总说明）提取的内容，不写入基础数据之外的政策文字，
+    # 以遵守"句句有源"原则。若 S1-2 含"党的十九大提出建设交通强国"等政策背景，将随 significance 自然带入。
     lines.append(sig + "\n" if sig else PLACEHOLDER + "\n")
 
     # 1.1.2 项目概况
@@ -256,14 +254,24 @@ def gen_ch2(p):
     lines.append("（项目区位图，随文附图）\n")
 
     lines.append("### 主要控制点\n")
-    cps = p.get("control_points", [])
-    if cps:
-        lines.append("本项目推荐线主要控制点为" + "、".join(str(c) for c in cps) + "。\n")
+    cps_src = p.get("control_points_src", "")
+    if cps_src:
+        # S1-2 原文句优先（句句有源，栋哥 2026-08-19）
+        lines.append(cps_src + "\n")
     else:
-        lines.append(PLACEHOLDER + "\n")
+        cps = p.get("control_points", [])
+        if cps:
+            lines.append("本项目推荐线主要控制点为" + "、".join(str(c) for c in cps) + "。\n")
+        else:
+            lines.append(PLACEHOLDER + "\n")
 
     lines.append("### 主要工程规模\n")
-    lines.append("本项目推荐线的建设规模及主要工程内容见下表：\n")
+    sd = p.get("scale_desc", "")
+    if sd:
+        # S1-2"3.3工程规模"原文整句（栋哥 2026-08-19：截取段落），表格数量仍由 scale 填
+        lines.append(sd + "\n")
+    else:
+        lines.append("本项目推荐线的建设规模及主要工程内容见下表：\n")
     lines.append("**表2.1-2 推荐线建设规模及主要工程内容一览表**\n")
     sc = p.get("scale", {})
     scale_rows = [
@@ -308,7 +316,12 @@ def gen_ch2(p):
         for i, item in enumerate(bg, 1):
             lines.append(f"{i}. {item}")
         lines.append("")
-    lines.append((val(nat, "earthquake") + "\n") if val(nat, "earthquake") != PLACEHOLDER else PLACEHOLDER + "\n")
+    eq = val(nat, "earthquake")
+    if eq != PLACEHOLDER and eq:
+        # 分小节摘抄（ST村（6）地震 / 万笋（4）地震）已含地震内容，避免重复输出；
+        # 仅 geology 无地震小节时单独输出（旧 G000 项目等）
+        if "地震" not in val(nat, "geology"):
+            lines.append(eq + "\n")
 
     # 2.3 交通量及服务水平
     lines.append("## 交通量及服务水平\n")
@@ -345,11 +358,19 @@ def gen_ch2(p):
         "在不同的服务水平条件下，交通安全影响的突出重点有所不同。具体表现为：服务水平高，驾驶员行车自由度大，"
         "虽然受交通流中其他车辆的干扰影响小，但通常会伴随着较快的行车速度，通行效率往往较高；服务水平较低时，"
         "车流处于不稳定状态，驾驶自由度低，表现为车辆间干扰大，容易发生剐蹭、追尾等事故。\n")
-    lines.append("根据《公路工程技术标准》（JTGB01-2014）、《公路路线设计规范》（JTG D20-2017）的相关规定，"
-                 "二级公路服务水平应不低于四级。\n")
-    lines.append("《公路路线设计规范》（JTG D20-2017）规定，二级公路设计服务水平下的最大服务交通量应按下表选用：\n")
-    lines.append("**表2.3-3 二级公路设计服务水平下的最大服务交通量**\n")
-    lines.append(md_table(SERVICE_TABLE[0], SERVICE_TABLE[1:]) + "\n")
+    _rc = str((p.get("project") or {}).get("road_class") or "").strip()
+    _cls = next((c for c in ("二级", "三级", "四级") if c in _rc), "")
+    if _cls in ("二级", "三级"):
+        lines.append("根据《公路工程技术标准》（JTGB01-2014）、《公路路线设计规范》（JTG D20-2017）的相关规定，"
+                     f"{_cls}公路服务水平应不低于四级。\n")
+        lines.append("《公路路线设计规范》（JTG D20-2017）规定，%s应按下表选用：\n"
+                     % SERVICE_TABLE[_cls]["title"])
+        lines.append(f"**表2.3-3 {SERVICE_TABLE[_cls]['title']}**\n")
+        lines.append(md_table(SERVICE_TABLE_HEADER, SERVICE_TABLE[_cls]["rows"]) + "\n")
+    else:
+        # 四级公路：D20-2017 表3.2.1 设计服务水平为"—"，不要求服务水平评价
+        lines.append("根据《公路工程技术标准》（JTGB01-2014）、《公路路线设计规范》（JTG D20-2017）的相关规定，"
+                     "四级公路不要求服务水平评价（D20-2017 表3.2.1 四级公路设计服务水平为—）。\n")
     lines.append("服务水平的计算，应结合道路交通量和通行能力计算。\n")
     lines.append("#### （二）车型折算\n")
     lines.append("在进行服务水平计算时，需要对各种不同车型进行归一折算，一般而言，不同车型折算系数如下表所示：\n")
@@ -357,7 +378,7 @@ def gen_ch2(p):
     lines.append(md_table(VEHICLE_COEF_TABLE[0], VEHICLE_COEF_TABLE[1:]) + "\n")
     lines.append("#### （三）通行能力\n")
     lines.append(
-        "根据《公路路线设计规范》（JTG D20-2017）3.4.2的规定，二级公路通行能力应结合设计通行能力、"
+        "根据《公路路线设计规范》（JTG D20-2017）3.6.2的规定，二级、三级公路通行能力应结合设计通行能力、"
         "设计服务水平下的最大服务交通量、交通组成修正系数、方向分布系数、车道宽度、路肩宽度修正系数、"
         "路侧干扰修正系数综合确定。一般通过下式计算：\n")
     lines.append("（式2.3-1）\n")
@@ -379,15 +400,23 @@ def gen_ch2(p):
 
     # 2.5 与本项目相关的交通情况
     lines.append("## 与本项目相关的交通情况\n")
-    rt = p.get("related_traffic", {})
-    lines.append("### （一）铁路、航空\n")
-    lines.append((val(rt, "rail_air") + "\n") if val(rt, "rail_air") != PLACEHOLDER else PLACEHOLDER + "\n")
-    lines.append("### （二）高速公路\n")
-    lines.append((val(rt, "expressway") + "\n") if val(rt, "expressway") != PLACEHOLDER else PLACEHOLDER + "\n")
-    lines.append("### （三）国道\n")
-    lines.append((val(rt, "national_road") + "\n") if val(rt, "national_road") != PLACEHOLDER else PLACEHOLDER + "\n")
-    lines.append("### （四）其他公路\n")
-    lines.append((val(rt, "other_road") + "\n") if val(rt, "other_road") != PLACEHOLDER else PLACEHOLDER + "\n")
+    bm = p.get("build_materials", "")
+    if bm:
+        # ST村等：内容取自 S1-2"五、沿线筑路材料、水、电等建设条件"（栋哥 2026-08-19），
+        # 引言 + 2.5.1水泥~2.5.7工程用水用电 小节（编号由 S1-2 5.x 重排）
+        lines.append("### 沿线筑路材料及水电等建设条件\n")
+        lines.append(bm + "\n")
+    else:
+        # 旧兜底：G000 等项目（铁路航空/高速/国道/其他公路 衔接情况）
+        rt = p.get("related_traffic", {})
+        lines.append("### （一）铁路、航空\n")
+        lines.append((val(rt, "rail_air") + "\n") if val(rt, "rail_air") != PLACEHOLDER else PLACEHOLDER + "\n")
+        lines.append("### （二）高速公路\n")
+        lines.append((val(rt, "expressway") + "\n") if val(rt, "expressway") != PLACEHOLDER else PLACEHOLDER + "\n")
+        lines.append("### （三）国道\n")
+        lines.append((val(rt, "national_road") + "\n") if val(rt, "national_road") != PLACEHOLDER else PLACEHOLDER + "\n")
+        lines.append("### （四）其他公路\n")
+        lines.append((val(rt, "other_road") + "\n") if val(rt, "other_road") != PLACEHOLDER else PLACEHOLDER + "\n")
     return "\n".join(lines)
 
 
@@ -400,7 +429,12 @@ def gen_ch3(p):
     feats = ov.get("features", [])
     if feats:
         for i, f in enumerate(feats, 1):
-            lines.append(f"{i}. {f}\n")
+            # 三段式 features 自带"（N）"前缀（栋哥参考 golden 格式）→ 不再加数字编号；
+            # G000 等旧 7 条无前缀 → 加"i. "编号
+            if f.strip().startswith("（"):
+                lines.append(f + "\n")
+            else:
+                lines.append(f"{i}. {f}\n")
     else:
         lines.append(PLACEHOLDER + "\n")
 

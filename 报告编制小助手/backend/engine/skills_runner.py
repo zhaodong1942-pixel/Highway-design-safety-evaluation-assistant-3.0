@@ -20,6 +20,9 @@ import re
 import subprocess
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import v85_engine as v85  # noqa: E402  （转角表/纵坡表智能解析，与 calcs 同源）
+
 SKILLS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "skills")
 PY = sys.executable
 TIMEOUT = 300
@@ -179,25 +182,23 @@ def assemble_ch5(data, form, v85_summary):
         "v85_units_up": [],
         "v85_units_down": [],
     }
-    # horizontal_curves：通用表列约定 0交点号 3交点桩号 4偏角 5半径 6/7Ls 10曲线长 13-17ZH/HY/QZ/YH/HZ 18直线长
-    for r in _plan_rows(data)[2:]:
-        if len(r) < 18 or not r[0].strip() or not r[5].strip():
-            continue
-        try:
-            float(r[5])
-        except ValueError:
-            continue
+    # horizontal_curves：复用 v85 智能解析（QZ 列定位 + HZ fallback，兼容
+    # 多行表头/列编号行/直线段行；HZ 设计省略时用曲线长/转角半径/下一条 ZH 推算）
+    for c in v85.parse_horizontal_rows(_plan_rows(data)):
         cfg["horizontal_curves"].append({
-            "jd": r[0].strip(), "jd_sta": r[3].strip() if len(r) > 3 else "",
-            "angle": r[4].strip() if len(r) > 4 else "",
-            "R": r[5].strip(), "Ls1": r[6].strip() if len(r) > 6 else "0",
-            "Ls2": r[7].strip() if len(r) > 7 else "0", "Lc": r[10].strip() if len(r) > 10 else "0",
-            "ZH": r[13].strip(), "HY": r[14].strip(), "QZ": r[15].strip(),
-            "YH": r[16].strip(), "HZ": r[17].strip(),
-            "straight_len": r[18].strip() if len(r) > 18 else "",
+            "jd": c["jd"], "jd_sta": c.get("jd_sta", ""),
+            "angle": c.get("angle", ""),
+            "R": c["R"], "Ls1": c["ls1"] or 0,
+            "Ls2": c["ls2"] or 0, "Lc": c.get("Lc", ""),
+            "ZH": _fmt_stake(c["zh"]), "HY": _fmt_stake(c["hy"]),
+            "QZ": _fmt_stake(c["qz"]), "YH": _fmt_stake(c["yh"]),
+            "HZ": _fmt_stake(c["hz"]),
+            "straight_len": c.get("straight_len", ""),
         })
-    # vertical_points：变坡点行 [1]桩号 [2]高程 [3]凸 [4]凹 [5]切线长T；下一行纵坡行 [7]＋/[8]－ 为设计纵坡
+    # vertical_points：变坡点行 [1]桩号 [2]高程 [3]凸 [4]凹 [5]切线长T；
+    # 下一行纵坡行（+ / − 列智能定位，原硬编码 7/8，兼容列位偏移）
     gr = _grade_rows(data)
+    plus_col, minus_col = v85._locate_grade_cols(gr)
     i = 1
     while i < len(gr):
         row = gr[i]
@@ -208,8 +209,11 @@ def assemble_ch5(data, form, v85_summary):
         slope = ""
         if i + 1 < len(gr):
             nxt = gr[i + 1]
-            if len(nxt) > 8:
-                slope = str(nxt[7] or "").strip() or str(nxt[8] or "").strip()
+            for g in (nxt[plus_col] if plus_col < len(nxt) else None,
+                      nxt[minus_col] if minus_col < len(nxt) else None):
+                if g is not None and str(g).strip():
+                    slope = str(g).strip()
+                    break
         cfg["vertical_points"].append({
             "sta": row[1].strip(), "h": row[2].strip() if len(row) > 2 else "",
             "R_convex": row[3].strip() if len(row) > 3 else "",
@@ -569,6 +573,14 @@ _SECTION_CN = {
 }
 
 
+def _svc_clause(rc):
+    """D20-2017 3.6.2 条文引用措辞：二、三级公路设计服务水平应不低于四级（按 rc 动态）"""
+    rc = rc or ""
+    if "二级" in rc or "三级" in rc:
+        return "二、三级公路"
+    return "二级公路"
+
+
 def _assemble_ch11_input(data, form, v85_result, chapter_mds):
     """装配第11章技能输入（ch11_conclusion.py schema）"""
     from engine.overview_fields import extract_overview_fields
@@ -672,8 +684,9 @@ def _assemble_ch11_input(data, form, v85_result, chapter_mds):
                 "traffic_volume": str(total2042) if total2042 else "？",
                 "passenger_ratio": ratio,
                 "freight_note": "大型载重汽车占比极低（不足5%）",
-                "service_level": "服务水平满足《公路路线设计规范》（JTG D20-2017）对二级公路服务水平"
-                                 "不低于四级的规定要求，设计通行能力能够满足预测交通量的需求",
+                "service_level": "服务水平满足《公路路线设计规范》（JTG D20-2017）对%s服务水平"
+                                 "不低于四级的规定要求，设计通行能力能够满足预测交通量的需求"
+                                 % _svc_clause(ov["project"].get("road_class")),
             },
             "project_features": feats,
             "run_speed_analysis": sa,
@@ -1250,13 +1263,34 @@ def run_ch6(data, form, v85_result, work_dir):
 # ============================================================
 # 第7章 桥梁设计评价
 # ============================================================
+def _has_struct(data, form, data_key, decl_key):
+    """判断本项目是否存在桥梁/隧道等结构物：
+    1) 表单显式声明优先（has_bridge/has_tunnel：'是/否'）
+    2) 数据检测（bridges/tunnels 表项非空）
+    返回 True=有 / False=无 / None=未声明且未检测到
+    """
+    v = str((form or {}).get(decl_key) or "").strip()
+    if v:
+        return v.lower() not in ("否", "无", "0", "false", "没有", "不存在")
+    items = data.get(data_key) or []
+    if items:
+        return True
+    return None
+
+
 def run_ch7(data, form, files, work_dir):
-    bridge_xlsx = _find_file(files, ["桥梁表", "S4"])
+    bridge_xlsx = _find_file(files, ["桥梁表", "S5"])
     if not bridge_xlsx:
-        return False, "", "未上传桥梁表（S4-2桥梁表.xlsx）"
+        has = _has_struct(data, form, "bridges", "has_bridge")
+        if has:
+            return False, "", "检测到本项目存在桥梁设计数据，但未上传桥梁表（S5-2桥梁工程数量表.xlsx）"
+        # 无桥梁（含未声明且未检测到）→ 输出"无桥梁"占位章节，不阻塞
+        md = ("## 桥梁\n\n"
+              "经核查，本项目全线无桥梁工程，本章不开展桥梁安全性评价。\n")
+        return True, md, ""
     zt = _find_file(files, ["转角表", "S2-4"])
     zg = _find_file(files, ["纵坡", "S2-5"])
-    doc = _find_file(files, ["S4-1", "第四篇"])
+    doc = _find_file(files, ["S5-1", "第五篇", "桥梁说明"])
     args = ["--bridge", bridge_xlsx, "--design-speed", form.get("design_speed") or 40,
             "--road-class", data.get("road_class") or "二级公路",
             "--roadway-width", data.get("roadbed_width") or 8.5,
@@ -1309,10 +1343,16 @@ def _tunnel_span(xlsx_path):
 
 
 def run_ch8(data, form, files, v85_result, work_dir):
-    tunnel_xlsx = _find_file(files, ["隧道表", "S5-2"])
+    tunnel_xlsx = _find_file(files, ["隧道表", "S5"])
     if not tunnel_xlsx:
-        return False, "", "未上传隧道表（S5-2-隧道表.xlsx）"
-    doc = _find_file(files, ["S5-1", "第五篇"])
+        has = _has_struct(data, form, "tunnels", "has_tunnel")
+        if has:
+            return False, "", "检测到本项目存在隧道设计数据，但未上传隧道表（S5-2隧道表.xlsx）"
+        # 无隧道（含未声明且未检测到）→ 输出"无隧道"占位章节，不阻塞
+        md = ("## 隧道\n\n"
+              "经核查，本项目全线无隧道工程，本章不开展隧道安全性评价。\n")
+        return True, md, ""
+    doc = _find_file(files, ["S5-1", "第五篇", "隧道说明"])
     zt = _find_file(files, ["转角表", "S2-4"])
     zg = _find_file(files, ["纵坡", "S2-5"])
     s21 = _find_file(files, ["S2-1", "路线说明", "路线"])
@@ -1377,6 +1417,7 @@ def run_ch9(data, form, files, work_dir):
     out_json = os.path.join(work_dir, "ch9_result.json")
     out_md = os.path.join(work_dir, "ch9_report.md")
     args = ["--xlsx", jx_xlsx, "--design-speed", form.get("design_speed") or 40,
+            "--road-class", data.get("road_class") or "二级公路",
             "--total-length", total or 0,
             "--project", form.get("project_name") or data.get("project_name") or "公路项目",
             "--output", out_json, "--chapter", out_md]
@@ -1529,7 +1570,7 @@ def assemble_ch10(data, form, v85_result=None):
         "type_policy": _extract_al_sentence(al, [r"(本项目公路途经地区属于典型山岭区[\s\S]{0,400}?SB级混凝土护栏)"]),
         "bridge_level": "SB",
         "shoulder_width": data.get("shoulder_width") or _extract_al_sentence(al, [r"土路肩(?:宽度)?(?:为)?\s*([\d.]+)m"]),
-        "add_width": ("%.2f" % (float(add_cm) / 100.0)) if add_cm else "",
+        "add_width": ("%.2f" % (float(add_cm) / 100.0)) if add_cm else "？",
         "column_reserve": col_rsv,
         "end_type": _extract_al_sentence(al, [r"(波形梁护栏[^。]+外展式端头[\s\S]{0,40}?刚柔过渡处理)"]),
         "material": _extract_al_sentence(al, [r"(波形梁板、立柱、端头、连接及紧固件宜采用[\s\S]{0,300}?泄水孔)"]),
@@ -1650,7 +1691,7 @@ def run_all(data, form, v85_result, files, work_dir, builtin_mds=None):
             ok, md, err = fn(*args)
         except Exception as e:
             ok, md, err = False, "", "调度异常: %s" % e
-        results[no] = {"ok": ok, "md": md if ok else "", "error": "" if err else err}
+        results[no] = {"ok": ok, "md": md if ok else "", "error": err or ""}
     # 第11章：依赖第5~10章成果（结论提取），需在其后执行
     try:
         ch_mds = {no: (results.get(no) or {}).get("md", "") for no in (5, 6, 7, 8, 9, 10)}

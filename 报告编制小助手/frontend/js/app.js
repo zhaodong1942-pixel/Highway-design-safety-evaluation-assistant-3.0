@@ -129,6 +129,7 @@
       consultant: m("f_consultant"),
       project_no: m("f_project_no"),
       design_speed: m("f_design_speed"),
+      road_class: m("f_road_class"),
       route_length: m("f_route_length"),
       start_stake: m("f_start_stake"),
       end_stake: m("f_end_stake"),
@@ -162,7 +163,8 @@
       }
       alert("已确认项目信息：\n  项目：" + f.project_name
         + (f.consultant ? "\n  咨询单位：" + f.consultant : "")
-        + (f.design_speed ? "\n  设计速度：" + f.design_speed + " km/h" : ""));
+        + (f.design_speed ? "\n  设计速度：" + f.design_speed + " km/h" : "")
+        + (f.road_class ? "\n  公路等级：" + f.road_class : ""));
     });
   }
 
@@ -348,7 +350,15 @@
     if (j.skills_failed && j.skills_failed.length) {
       const warn = document.createElement("div");
       warn.className = "v85-note warn";
-      warn.textContent = "⚠ 以下章节技能执行失败（已回退内置生成）：第 " + j.skills_failed.join("、") + " 章。";
+      let msg = "⚠ 以下章节技能执行失败（已回退内置生成）：第 " + j.skills_failed.join("、") + " 章。";
+      if (j.skills_failed_msgs && Object.keys(j.skills_failed_msgs).length) {
+        msg += "\n\n失败原因：";
+        for (const [n, e] of Object.entries(j.skills_failed_msgs)) {
+          msg += "\n• 第 " + n + " 章：" + e;
+        }
+      }
+      warn.style.whiteSpace = "pre-line";
+      warn.textContent = msg;
       note.parentNode.insertBefore(warn, note.nextSibling);
     }
     $("#resultArea").scrollIntoView({ behavior: "smooth", block: "nearest" });

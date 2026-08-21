@@ -988,10 +988,13 @@ def _para_text(p_el):
 
 def _replace_para_content(p_el, new_text, keep_red=False):
     """保留段落 pPr（样式/缩进/对齐），重建 run 写入 new_text（继承样式）。
-    keep_red=True 保留红色加粗格式（锚点仍在时）。"""
+    keep_red=True 保留红色加粗格式（锚点仍在时）。
+    多段文本（\\n 分隔）以 w:br 换行写入同一段落——w:t 内直接放 \\n 会被 Word
+    当作空格/忽略，必须用显式换行符才能正常分段显示。"""
     for child in list(p_el):
         if child.tag != qn("w:pPr"):
             p_el.remove(child)
+    segments = (new_text or "").split("\n")
     r = OxmlElement("w:r")
     rPr = OxmlElement("w:rPr")
     rF = OxmlElement("w:rFonts")
@@ -1004,10 +1007,15 @@ def _replace_para_content(p_el, new_text, keep_red=False):
         rPr.append(col)
         rPr.append(b)
     r.append(rPr)
-    t = OxmlElement("w:t")
-    t.text = new_text or ""
-    t.set(qn("xml:space"), "preserve")
-    r.append(t)
+    for i, seg in enumerate(segments):
+        if i > 0:
+            br = OxmlElement("w:br")
+            r.append(br)
+        if seg:
+            t = OxmlElement("w:t")
+            t.text = seg
+            t.set(qn("xml:space"), "preserve")
+            r.append(t)
     p_el.append(r)
 
 
@@ -1029,7 +1037,10 @@ def _parse_md_sections(md_files):
                 for l in cur_buf:
                     ls = l.strip()
                     if (ls.startswith("|") or ls.startswith("**表") or ls.startswith("**图")
-                            or ls.startswith("注：") or ls.startswith("注:")):
+                            or ls.startswith("注：") or ls.startswith("注:")
+                            or "随文附图" in ls):
+                        # "随文附图"为 md 预览图注占位说明（如"（项目区位图，随文附图）"），
+                        # docx 由模板图注承载，填充时过滤避免正文段尾出现图注文字
                         continue
                     clean.append(re.sub(r"\*\*(.*?)\*\*", r"\1", l).rstrip())
                 sections[cur_title] = "\n".join(clean).strip()
@@ -1150,6 +1161,7 @@ _FILL_MAP = [
     ("建设项目概况", "地表水", "地表水"),
     ("建设项目概况", "地质构造", "地质条件"),
     ("建设项目概况", "交通量调查", "交通量"),
+    ("建设项目概况", "铁路、航空", "沿线筑路材料及水电等建设条件"),
     ("建设项目概况", "铁路、航空", "（一）铁路、航空"),
     ("总体评价", "项目特点", "项目特点分析"),
     ("总体评价", "初步设计阶段", "初步设计阶段相关意见执行情况"),
@@ -1199,20 +1211,58 @@ def _fill_red_paras(body, chapters):
             continue
         hint = re.sub(r"[【】]", "", red)
         hit = None
+        mapped = False
         ch_title = cur_ch["title"] or ""
         for ch_kw, hint_kw, sec_title in _FILL_MAP:
             if ch_kw in ch_title and hint_kw in hint:
+                mapped = True
                 for t, content in cur_ch["sections"].items():
                     if t == sec_title and len(content) > 5:
                         hit = content
                         break
                 if hit:
                     break
-        if not hit:
+        # mapped=True 表示 _FILL_MAP 已显式映射该红字段（即使对应 md 节内容不足）——
+        # 此时不再 fallback 到 _semantic_match，防止跨节误配
+        # （如第2章"水文"红字段命中"地表水"映射但内容占位时，避免被地质内容填充）
+        if not hit and not mapped:
             hit = _semantic_match(cur_ch, hint)
         if hit:
+            # 第1章「评价背景」：模板仅一个红字占位段（路网定位/必要性提示），
+            # 无「项目概况」独立占位段 → 将路线描述段（sections["项目概况"]）并入，
+            # 与「项目建设意义」合并填充，保证用户建议的两节内容完整呈现在 docx。
+            if "概述" in ch_title and "路网中的定位" in hint:
+                extra = (cur_ch["sections"].get("项目概况") or "").strip()
+                if extra:
+                    # 防御模板固定段重复：md 中「项目概况」节尾部常带 STAGE_ANNOUNCE
+                    # （"本次安全性评价的阶段为…"），模板骨架已自带该段，填充时剔除。
+                    idx = extra.find("本次安全性评价的阶段为")
+                    if idx > 5:
+                        extra = extra[:idx].strip()
+                if len(extra) > 5 and extra not in hit:
+                    hit = hit.rstrip() + "\n\n" + extra
+            # 第2章「水文」：模板仅一个红字占位段（地表水/地下水合并），md 拆为
+            # "地表水/地下水"两小节 → 命中"地表水"时并入"地下水"节（万笋等有地下水数据）。
+            if "建设项目概况" in ch_title and "地表水" in hint:
+                extra_gw = (cur_ch["sections"].get("地下水") or "").strip()
+                if len(extra_gw) > 5 and extra_gw not in hit:
+                    hit = hit.rstrip() + "\n" + extra_gw
             # 填充的个性化内容保留红色（区分规范性文字；keep_red=True 与原红字提示一致）
             _replace_para_content(p, hit, keep_red=True)
+
+
+def _is_md_header_row(row):
+    """判断 md 表格行是否为"表头行"（2026-08-20 修复：全？占位行不算表头）。
+
+    原逻辑"无数字即表头"会把全？占位数据行（如第11章安全性评价问题和建议汇总
+    的 | ？ | ？ | ？ | ？ |）误判为表头 → md_data 空 → 动态重建零行 → 模板表不填充。
+    判据：含数字 → 数据行；全部为 ？/?/空白 → 数据行（占位）；其余 → 表头行。
+    """
+    joined = "".join(str(x) for x in row)
+    if re.search(r"\d", joined):
+        return False
+    stripped = joined.replace("？", "").replace("?", "").strip()
+    return stripped != ""
 
 
 def _tbl_data_rows(tbl_el):
@@ -1295,14 +1345,30 @@ def _tbl_col_map(tpl_header, md_header):
     背景：模板与 md 表头列名/列数常不同（如"交点序号" vs "交点编号"、"备注" vs "核查结论"），
     纯子串匹配会把"序号"这类泛化短词误配为高相似。"""
     def col_key(s):
+        # 2026-08-21 修复：原 re.sub 还会去掉 "宽度|长度" 这两个中文量纲词，
+        # 导致表头列名"长度"被吃成空串、md 列"长度（m）"也被吃成空串，
+        # 后续 `km in kt` 又会被空字符串短路（空 in 任意 = True），
+        # → 表8.1-1 隧道一览表"起点桩号"列串到 md "长度（m）"=355、"长度"列取空。
+        # 修正：只去括号内的单位字符 + 末尾裸 m/％/%；保留"长度"作为列名用于匹配。
         s = re.sub(r"[（(【].*?[）)】]", "", s)
-        return re.sub(r"[mM％%]|宽度|长度", "", s).strip()
+        # 去掉纯数字+单位尾巴，如 "(m)"/"(km)" 已经先被上面剥掉，再清理零散残留
+        s = re.sub(r"[mM％%]", "", s)
+        return s.strip()
     KEYWORDS = ["桩号", "结论", "备注", "半径", "速度", "坡度", "长度", "宽度",
                 "高度", "里程", "面积", "时间", "数量", "编号", "交点", "方向",
                 "车型", "设计速度", "运行速度"]
     ALIAS = [
+        # 2026-08-21 修复：模板表8.1-1"起  讫  桩  号"（含空格）vs md"起讫桩号"
+        # ②子串匹配因空格不等失败；③关键词"桩号"因含空格也匹配不到。
+        # 加显式别名精确映射。
+        ("起  讫  桩  号", "起讫桩号"),
         ("交点序号", "交点编号"), ("交点编号", "交点编号"),
         ("交点桩号", "起点桩号"), ("起点桩号", "起点桩号"), ("终点桩号", "终点桩号"),
+        # 2026-08-21 修复：模板"起点桩号ZH"/"终点桩号HZ"含"桩号"子串，
+        # 原 ② 子串匹配会把 tpl "起点桩号ZH" 错配到 md "桩号" 列（ci=1），
+        # 导致表5.1-1 直线长度一览表 c1/c2/c3 全部映射到 md c1 同一列。
+        # 显式别名优先于子串匹配。
+        ("起点桩号ZH", "起点桩号ZH"), ("终点桩号HZ", "终点桩号HZ"),
         ("备注", "核查结论"), ("说明", "核查结论"), ("结论", "核查结论"),
         ("半径R", "半径"), ("R", "半径"), ("半径", "半径"),
         ("回旋线参数A", "回旋线参数A"), ("A", "回旋线参数A"),
@@ -1318,9 +1384,12 @@ def _tbl_col_map(tpl_header, md_header):
                 ali_target = m_ali
                 break
         if ali_target:
+            # 2026-08-21 修复：原条件 `km == ali_target or (ali_target in km or km in ali_target)`
+            # 会被短 md 列名 substring 匹配长 ali_target（如 md "桩号" in ali "起点桩号ZH" = True → target=1 错位）。
+            # 改为严格相等或 md 以 ali_target 开头（"起点桩号ZH" 自身才匹配）。
             for mi, mcol in enumerate(md_header):
                 km = col_key(mcol)
-                if km == ali_target or (ali_target and (ali_target in km or km in ali_target)):
+                if km == ali_target or km.startswith(ali_target):
                     target = mi
                     break
         # ② 完全相等/包含
@@ -1444,10 +1513,71 @@ def _fill_tables(body, chapters):
                                         t.text = ""
                 continue
             tpl_rows = _tbl_data_rows(el)
+            trs = el.findall(qn("w:tr"))
+            # 【填空法 2026-08-20】表12.1-2/3 类模板（表头 r0 跨列 + r1 12tc 子表头
+            # + r2 一行空占位，md 行数 > 模板预留行数）：保留模板所有行结构（r0/r1 表头 +
+            # r2 第 1 个数据行填入 md 行1），剩余 md 行复制 r2 结构（tcW/gridSpan 等）补
+            # 充。完全用"填空法"，不重建网格/不重置表头 gridSpan。栋哥 2026-08-20 反馈：
+            # 当前"动态重建"导致表头列数错乱（"运行速度/相邻路段差/速度梯度"gridSpan 丢失）。
+            if trs:
+                # 【栋哥 2026-08-20 修复】填空法只对**真正多层表头**生效（r0 跨列 + r1
+                # 子表头）——单层表头（r0 表头 + r1+ 数据行）走"逐行填"或"动态重建"分支。
+                # 修复前 bug：表 1.1-2（单层 r0+r1-r7）走填空法把 r0-r6 当表头保留，r7 当首个
+                # 数据行再 append 5 行 → 渲染 14 行（模板 8 + 重建 6）有重复。
+                def _is_multi_row_header(trs):
+                    """检测模板是否多层表头：r0 至少 1 tc gridSpan>=2"""
+                    if not trs: return False
+                    for tc in trs[0].findall(qn("w:tc")):
+                        tcPr = tc.find(qn("w:tcPr"))
+                        if tcPr is None: continue
+                        g = tcPr.find(qn("w:gridSpan"))
+                        if g is not None and int(g.get(qn("w:val")) or 1) >= 2:
+                            return True
+                    return False
+                if _is_multi_row_header(trs):
+                    # 表头行数 = 模板中 gridSpan 跨列累计到子表头为止的行数 + 1（双层表头）
+                    # 实际以 tr 数 - 1 计算可用数据起始行（最后一组表头不能动）
+                    header_end = len(trs)  # 全部视为表头？—— 改为：保留至少最后 1 行做首个数据填
+                    # 简化：模板 tr 数 - 1 行视为"已有数据行"（r2 占位 → 第 1 个空数据行）
+                    # 真实策略：把 trs[-1] 当首个数据行填 md row 0；trs[:-1] 全部视为表头保留
+                    # 若 md 行数 ≤ len(trs)-1 → 原逐行填逻辑
+                    # 若 md 行数 >  len(trs)-1 → trs[-1] 填 md[0]，剩余 md 行复制 trs[-1] tr 结构
+                    if header_end >= 2:
+                        n_data_tpl_new = 1   # trs[-1] 当首个数据行
+                        n_data_md_new = max(0, len(md_tbl["rows"]) - (header_end - 1))  # 多层表头时只有最后 1 行是数据
+                        # md 多层表头识别：连续"表头特征"行数（表头=无数字且非全？占位；
+                        # 数据行含数字或全？占位——2026-08-20 修复：全？行不再被误判为表头）
+                        md_hdr_n_fb = 0
+                        for row in md_tbl["rows"]:
+                            if _is_md_header_row(row):
+                                md_hdr_n_fb += 1
+                            else:
+                                break
+                    md_data_new = md_tbl["rows"][md_hdr_n_fb:]
+                    # 把 trs[-1] 当第一个数据行：清空内容 + 填入 md_data[0]
+                    first_data_tr = trs[-1]
+                    first_data_tcs = first_data_tr.findall(qn("w:tc"))
+                    for ci, tc in enumerate(first_data_tcs):
+                        if ci < len(md_data_new[0]):
+                            _set_cell_text(tc, str(md_data_new[0][ci]))
+                    # 剩余 md 行（如果 > 1）：复制 trs[-1] 整行结构 append
+                    # 注意：不能在此 import copy（函数内 import 会遮蔽模块级 copy，
+                    # 导致下方 1603 行 copy.deepcopy 抛 UnboundLocalError，填空法整体失败
+                    # 回退重建法——万笋 2026-08-20 表格格式全乱的根因）
+                    if len(md_data_new) > 1:
+                        template_tr = first_data_tr
+                        for md_row in md_data_new[1:]:
+                            new_tr = copy.deepcopy(template_tr)
+                            tcs = new_tr.findall(qn("w:tc"))
+                            for ci, tc in enumerate(tcs):
+                                if ci < len(md_row):
+                                    _set_cell_text(tc, str(md_row[ci]))
+                            el.append(new_tr)
+                    # 修复表头：trs[:-1]（含 r0 跨列表头 + r1 子表头）原样保留
+                    continue
             n_data_tpl = len(tpl_rows) - 1 if tpl_rows else 0
             n_data_md = len(md_tbl["rows"]) - 1 if len(md_tbl["rows"]) > 1 else 0
             if n_data_tpl == n_data_md and tpl_rows:
-                trs = el.findall(qn("w:tr"))
                 for ri in range(1, len(trs)):
                     tcs = trs[ri].findall(qn("w:tc"))
                     md_row = md_tbl["rows"][ri] if ri < len(md_tbl["rows"]) else []
@@ -1460,20 +1590,40 @@ def _fill_tables(body, chapters):
                             _set_cell_text(tc, str(md_row[ci]))
             else:
                 trs = el.findall(qn("w:tr"))
-                for tr in trs[1:]:
+                md_rows = md_tbl["rows"]
+                # md 表头行数：连续"表头特征"行（表12.1-2/3 双层表头 r0 跨列 + r1 子表头；
+                # 数据行含桩号/数值）。表头特征=无数字且非全？占位——2026-08-20 修复：
+                # 原逻辑按"连续无数字行"统计，把全？占位数据行（如第11章汇总表）误判为表头，
+                # 导致 md_data 为空、动态重建零行、模板表不填充。
+                md_hdr_n = 0
+                for row in md_rows:
+                    if _is_md_header_row(row):
+                        md_hdr_n += 1
+                    else:
+                        break
+                md_data = md_rows[md_hdr_n:]
+                # 模板保留表头行数 = md 表头行数（栋哥模板表头结构与 md 一致）
+                keep_n = min(md_hdr_n, len(trs))
+                for tr in trs[keep_n:]:
                     el.remove(tr)
-                header_tr = trs[0] if trs else None
-                header_tcs = header_tr.findall(qn("w:tc")) if header_tr is not None else []
-                n_cols = len(header_tcs) if header_tr is not None else (len(md_tbl["rows"][0]) if md_tbl["rows"] else 1)
-                # 列映射：模板表头 → md 表头（列名不同时对齐；None=模板列 md 无对应→留空）
-                md_header = md_tbl["rows"][0] if md_tbl["rows"] else []
-                tpl_header = []
-                if header_tr is not None:
+                header_trs = trs[:keep_n]
+                ref_tr = header_trs[-1] if header_trs else (trs[0] if trs else None)
+                ref_tcs = ref_tr.findall(qn("w:tc")) if ref_tr is not None else []
+                # 列数 = 模板表头展开列数（表12.1-2/3 多层表头 r1 12tc = gridSpan 展开 12 列；
+                # 单层表头如"下行方向相邻路段运行速度协调性不良路段"模板 6 列 vs md 7 列含"车型"，
+                # 用 md 列数会产生多余列（备注重复）——栋哥 2026-08-20）
+                n_cols = len(ref_tcs) if ref_tcs else (len(md_data[0]) if md_data else 1)
+                # 列映射：单层表头保留原 col_map（列名不同时对齐）；
+                # 多层表头（表12.1-2/3）md 数据行列序 = 模板 gridSpan 展开列序，纯顺序映射
+                col_map = {}
+                if keep_n == 1:
+                    header_tr = header_trs[0] if header_trs else None
+                    header_tcs = header_tr.findall(qn("w:tc")) if header_tr is not None else []
                     tpl_header = ["".join(x.text or "" for x in tc.iter(qn("w:t"))).strip()
                                   for tc in header_tcs]
-                col_map = _tbl_col_map(tpl_header, md_header)
-                for ri in range(1, len(md_tbl["rows"])):
-                    md_row = md_tbl["rows"][ri]
+                    md_header = md_rows[0] if md_rows else []
+                    col_map = _tbl_col_map(tpl_header, md_header)
+                for md_row in md_data:
                     # 跳过"方向分组行"（仅首列文字如"上行方向"，其余列全空，无数字）
                     if (len(md_row) > 1 and md_row[0] and not any(ch.isdigit() for ch in str(md_row[0]))
                             and all(str(x).strip() == "" for x in md_row[1:])):
@@ -1484,8 +1634,8 @@ def _fill_tables(body, chapters):
                         # 复制表头对应列 tcPr（含 tcBorders 边框/tcW 列宽），保证表格线完整
                         # （栋哥 2026-08-13：视距核查表等动态表边框是单元格级 tcBorders，重建行必须继承）
                         tcPr = None
-                        if ci < len(header_tcs):
-                            hdr_tcPr = header_tcs[ci].find(qn("w:tcPr"))
+                        if ci < len(ref_tcs):
+                            hdr_tcPr = ref_tcs[ci].find(qn("w:tcPr"))
                             if hdr_tcPr is not None:
                                 tcPr = copy.deepcopy(hdr_tcPr)
                                 for tag in ("w:vMerge", "w:gridSpan"):
@@ -1515,14 +1665,68 @@ def _fill_tables(body, chapters):
                         tc.append(p)
                         tr.append(tc)
                     el.append(tr)
+                # 【修复 2026-08-20】动态重建 tblGrid：模板原 tblGrid 列数=物理列数
+                # （如表12.1-2 只有 8 个 gridCol），但 gridSpan=2 的格子实际占 2 列 →
+                # Word 渲染时数据行 12 个 tc 网格列不够、自动重算引发"竖排换行/文本溢出
+                # 上一行"。按 ref_tcs 展开列数 + 数据列最大字符数等宽估算重建 tblGrid。
+                # 栋哥 2026-08-20 反馈：表12.1-2/3 表格错位（"运行速度（km/h）"切两行）。
+                # 注：lxml 不支持嵌套命名空间路径，qn("w:tcPr/w:gridSpan") 不可用，
+                # 改为手动 find tcPr 再 find gridSpan（栋哥 2026-08-20）
+                def _gs(tc):
+                    tcPr = tc.find(qn("w:tcPr"))
+                    if tcPr is None:
+                        return 1
+                    g = tcPr.find(qn("w:gridSpan"))
+                    return int(g.get(qn("w:val"))) if g is not None else 1
+                ref_grid_cols = sum(_gs(tc) for tc in ref_tcs) if ref_tcs else len(ref_tcs)
+                # tblGrid 总宽 9000 twips（≈ 6.25 英寸，标准 A4 页面文本区）
+                total_w = 9000
+                widths = []
+                for ci in range(ref_grid_cols):
+                    max_len = 1
+                    for md_row in md_data:
+                        if ci < len(md_row):
+                            v = str(md_row[ci] or "")
+                            if v.strip():
+                                max_len = max(max_len, len(v))
+                    w = max(600, min(max_len * 220, int(total_w / max(ref_grid_cols, 1) * 1.5)))
+                    widths.append(w)
+                # 等比缩放到 total_w
+                if sum(widths) != total_w:
+                    ratio = total_w / sum(widths)
+                    widths = [max(400, int(w * ratio)) for w in widths]
+                    diff = total_w - sum(widths)
+                    widths[-1] += diff
+                tblGrid = el.find(qn("w:tblGrid"))
+                if tblGrid is not None:
+                    for gc in tblGrid.findall(qn("w:gridCol")):
+                        tblGrid.remove(gc)
+                else:
+                    tblGrid = OxmlElement("w:tblGrid")
+                    tblPr_el = el.find(qn("w:tblPr"))
+                    if tblPr_el is not None:
+                        tblPr_el.addnext(tblGrid)
+                    else:
+                        el.insert(0, tblGrid)
+                for w in widths:
+                    gc = OxmlElement("w:gridCol")
+                    gc.set(qn("w:w"), str(w))
+                    tblGrid.append(gc)
     return normative_elems
 
 
-def _fill_inline_red_runs(body, md_files=None):
+def _fill_inline_red_runs(body, md_files=None, road_class=""):
     """段内嵌入的红字 ？run 替换（栋哥 2026-08-12 反馈：第4章运行速度评价等段中？）。
-    模式匹配：按段落关键短语定位 + 按 ？run 顺序填入值。"""
+
+    修复（2026-08-19）：原 INLINE_PATTERNS 中大量硬编码 G888 项目（Vd=40）数值
+    （"本项目设计速度为40km/h"、"41处不满足240m（6Vd）"、"≥240m"、回头曲线/平曲线/竖曲线/
+    平面交叉/交通量等具体数字），导致非 G888 项目 docx 正文与 md 不一致。
+    现改为：匹配到 G888 数值的模式，优先用 `_extract_md_facts` 从 md 提取的真实数值覆盖；
+    提取不到时保留原值（宁缺勿错，不产生错误数字）。
+    """
     # 设计通行能力/v/C/服务水平数字从 md 提取（栋哥 2026-08-17：2.3.2 服务水平需输出具体数字）
     cap_values = _extract_capacity_values(md_files)
+    facts = _extract_md_facts(md_files, road_class=road_class)
     INLINE_PATTERNS = [
         # ============ 第4章 运行速度协调性评价 ============
         ("本项目采用设计速度", ["40", "二"]),
@@ -1615,8 +1819,9 @@ def _fill_inline_red_runs(body, md_files=None):
         ("本项目车道宽度、路肩宽度等指标", ["均满足规范要求"]),
 
         # ============ 第2章 通行能力计算 ============
+        # 兜底（cap_values 未提取到数字时）：用干净占位，避免"满足预测交通量需求"等硬编码词
         ("本项目设计通行能力为？，v/C=？，服务水平为？，满足要求",
-         ["满足预测交通量需求", "满足要求", "二级公路不低于四级"]),
+         ["【请填写设计通行能力(veh/h)】", "【请填写v/C】", "【请填写服务水平】"]),
 
         # ============ 第9章 平面交叉 ============
         ("本项目全线（左右侧）共设置？处平面交叉，平均间距？m；若除开？处机耕道",
@@ -1644,8 +1849,10 @@ def _fill_inline_red_runs(body, md_files=None):
         ("但本项目运行速度水平为？，在运行速度条件下部分指标评价结果为",
          ["较高", "部分不满足规范要求"]),
         ("本项目整体运行速度水平为", ["较高"]),
-        ("存在？处回头曲线（平曲线半径为？m），局部平面线形采用极限值",
-         ["5", "30", "60", "7.0"]),
+        # G000 静态值模式已删除（2026-08-20）：原 ("存在？处回头曲线（平曲线半径为？m），局部平面线形采用极限值",
+        # ["5","30","60","7.0"]) 会误匹配**第3章项目特点分析**同句式红字段，把 G000 数据
+        # （5处回头曲线/30m/60m/7.0%）填进新项目（万笋）docx。改由 _extract_md_facts 的
+        # switchback_n/回头曲线半径/最大纵坡动态填充；提取不到保留"？"（宁缺勿错）。
         ("上行方向存在？处小型车运行速度协调性？的路段，为加速路段",
          ["13", "不良", "良好"]),
         ("上行方向和下行方向所有车型运行速度与设计速度协调性", ["不良"]),
@@ -1679,28 +1886,386 @@ def _fill_inline_red_runs(body, md_files=None):
             if _phrase.startswith("本项目设计通行能力为"):
                 INLINE_PATTERNS[_i] = (_phrase, cap_values)
                 break
+    # 动态替换（2026-08-19）：G888 硬编码数值模式 → 用 md 提取的真实值覆盖（Vd 相关动态计算）
+    if facts:
+        _ds = facts.get("design_speed") or 40
+        _6vd, _2vd = _ds * 6, _ds * 2
+
+        def _set(phrase, values):
+            for _i, (_p, _v) in enumerate(INLINE_PATTERNS):
+                if _p == phrase:
+                    INLINE_PATTERNS[_i] = (phrase, values)
+                    return True
+            return False
+
+        _f1 = facts.get  # 简写：key → 值或 None
+        _set("本项目采用设计速度",
+             [str(_ds), facts.get("road_class") or "二"])
+        _set("本项目设计速度为？km/h，可知同向曲线间",
+             [str(_ds), str(_6vd), str(_2vd)])
+        _set("本项目设计速度为？km/h，路基宽度为",
+             [str(_ds), facts.get("roadway_width") or "8.5",
+              "0.75", "3.5", "3.5", "0.75"])
+        _set("由表5.1-2、？可知，本项目同向曲线间直线长度有？处？，反向曲线间直线长度有？处？；但是按照",
+             ["表5.1-2",
+              str(facts.get("same_short") or "？"),
+              "不满足%dm（6Vd）" % _6vd,
+              str(facts.get("rev_short") or "？"),
+              "不满足%dm（2Vd）" % _2vd,
+              "满足规范要求"])
+        _set("本项目有？处同向曲线间直线长度、？处反向曲线间直线长度？，根据",
+             [str(facts.get("same_short") or "？"),
+              str(facts.get("rev_short") or "？"),
+              "不满足规范要求", "满足规范要求"])
+        _set("本项目全线共设置",
+             [str(facts.get("switchback_n") or "0")] +
+             (facts.get("switchback_gaps") or ["—"] * 4)[:4] +
+             [str(_ds)])
+        _set("经核查，本项目最短平曲线长度为",
+             [facts.get("min_curve_len") or "？",
+              str(facts.get("curve_len_between") or "？")])
+        _set("经核查，本项目推荐线的缓和曲线长度最小值为",
+             [facts.get("min_spiral") or "？"])
+        _set("经核查，本项目最大纵坡为",
+             [facts.get("max_grade") or "？", "均满足规范要求"])
+        _set("经核查，本项目凸形竖曲线最小半径为",
+             [facts.get("convex_radius") or "？",
+              facts.get("concave_radius") or "？",
+              "34.6", "均满足规范要求"])
+        _set("经核查，本项目上行方向共有？处、下行方向共有？处平曲线半径不满足",
+             [str(facts.get("up_bad_r")) if facts.get("up_bad_r") is not None else "？",
+              str(facts.get("down_bad_r")) if facts.get("down_bad_r") is not None else "？"])
+        _set("经核查，本项目上行方向有",
+             [str(facts.get("up_bad_r")) if facts.get("up_bad_r") is not None else "？",
+              str(facts.get("down_bad_r")) if facts.get("down_bad_r") is not None else "？"])
+        _set("但上行方向有？处，下行方向有？处平曲线半径不满足运行速度条件下最小平曲线要求",
+             [str(facts.get("up_bad_r")) if facts.get("up_bad_r") is not None else "？",
+              str(facts.get("down_bad_r")) if facts.get("down_bad_r") is not None else "？"])
+        _set("经检查，本项目全线共存在？处小偏角，经过计算",
+             [str(facts.get("small_angle") or "？"), "均满足规范要求"])
+        _set("本项目全线共存在？处小偏角，平曲线长度与角度比值均",
+             [str(facts.get("small_angle") or "？"), "均满足规范要求"])
+        _set("上行方向共有？处曲线路段小型车停车视距存在不足，下行方向共有？处曲线路段小型车停车视距存在不足",
+             [str(facts.get("sight_sm_up")) if facts.get("sight_sm_up") is not None else "？",
+              str(facts.get("sight_sm_dn")) if facts.get("sight_sm_dn") is not None else "？"])
+        _set("上行方向共有？处曲线路段大型车停车视距存在不足，下行方向共有？处曲线路段大型车停车视距存在不足",
+             [str(facts.get("sight_lg_up")) if facts.get("sight_lg_up") is not None else "？",
+              str(facts.get("sight_lg_dn")) if facts.get("sight_lg_dn") is not None else "？"])
+        _set("上行方向共有？处曲线路段会车视距存在不足，下行方向共有？处曲线路段会车视距存在不足",
+             [str(facts.get("sight_meet_up")) if facts.get("sight_meet_up") is not None else "？",
+              str(facts.get("sight_meet_dn")) if facts.get("sight_meet_dn") is not None else "？"])
+        _set("上行方向共有？处圆曲线路段超车视距存在不足，下行方向共有？处圆曲线路段超车视距存在不足",
+             [str(facts.get("sight_over_up")) if facts.get("sight_over_up") is not None else "？",
+              str(facts.get("sight_over_dn")) if facts.get("sight_over_dn") is not None else "？"])
+        _set("本项目全线（左右侧）共设置？处平面交叉，平均间距？m；若除开？处机耕道",
+             [str(facts.get("junction_n") or "？"),
+              facts.get("junction_dist") or "？",
+              str(facts.get("junction_farm") or "？"),
+              "649", "基本满足要求"])
+        _set("本项目共有？处平面交叉间距",
+             [str(facts.get("junction_n") or "？"), "基本满足要求"])
+        _set("本项目特征年交通量约为？pcu/d，整体交通量为？，运行交通量中主要以？为主，占比约？%，服务水平为？",
+             [facts.get("traffic_volume") or "？", "较小", "小型客车", "73",
+              "%s不低于四级" % (facts.get("road_class") or "二级公路")])
+        _set("本项目全线存在？处S型曲线，均？。",
+             [str(facts.get("s_curve") or "？"), "均满足规范要求"])
+        _set("本项目全线存在？处卵型曲线",
+             [str(facts.get("o_curve") or "？"),
+              str(facts.get("o_curve") or "？"), "不满足规范要求",
+              str(facts.get("o_curve") or "？")])
+        _set("本项目全线存在？处S型曲线，均？；全线存在？处卵型曲线",
+             [str(facts.get("s_curve") or "？"), "均满足规范要求",
+              str(facts.get("o_curve") or "？"),
+              str(facts.get("o_curve") or "？"), "不满足规范要求"])
+        # ---- 第4章 V85 区间 / 不良路段处数（G888 硬编码 → md 真实值）----
+        if facts.get("v85_42_up"):
+            _set("上行方向小型车运行速度基本保持在", facts["v85_42_up"])
+        if facts.get("v85_42_dn"):
+            _set("下行方向小型车运行速度基本保持在", facts["v85_42_dn"])
+        if facts.get("v85_44"):
+            _set("根据运行速度预测结果，本项目上行方向车辆运行速度较为离散", facts["v85_44"])
+        _b = facts.get
+        if _b("bad_up_l") is not None:
+            _set("上行方向存在？处大型车运行速度差值的绝对值|Δv85|≥",
+                 [str(_b("bad_up_l")), "20", "15"])
+        if _b("bad_up_s") is not None:
+            _set("上行方向存在？处小型车运行速度协调性不良的路段", [str(_b("bad_up_s"))])
+        if _b("bad_dn_l") is not None:
+            _set("下行方向存在？处大型车运行速度差值的绝对值|Δv85|≥",
+                 [str(_b("bad_dn_l")), "20", "15"])
+        if _b("bad_dn_s") is not None:
+            _set("下行方向存在？处小型车运行速度协调性不良的路段", [str(_b("bad_dn_s"))])
+        if _b("bad_up_s") is not None:
+            _set("上行方向存在？处小型车运行速度协调性？的路段，为加速路段",
+                 [str(_b("bad_up_s")), "不良", "良好"])
+        # ---- 第7/8章 桥隧横断面（无桥/无隧填"？"保留红字，不填 G888）----
+        _set("本项目隧道横断面指标为：",
+             facts.get("tunnel_section") or ["？"] * 7)
+        _set("本项目桥梁横断面组成为：？m护栏+？m车行道+？m护栏=？m",
+             facts.get("bridge_section") or ["？"] * 4)
+        _set("经核查，本项目紧急停车带宽度为",
+             facts.get("emergency_bay") or ["？", "？", "？"])
+        if facts.get("roadway_width"):
+            _set("本项目路基段断面宽度为？m", [facts["roadway_width"]])
     cnt_total = 0
+    QM = "？?"  # 全角/半角问号兼容（模板"？"占位可能为半角 U+003F，曾致不匹配）
     for p in body.iter(qn("w:p")):
+        # 匹配含问号占位的红色 run（含与文字同 run 的情况，如模板核查红字段
+        # "经核查，本项目上行方向共有？处…"——曾因只匹配独立"？"run 且全角判断
+        # 导致视距核查红字段"？处"未替换（ST村 2026-08-20））
         red_q_runs = [r for r in p.iter(qn("w:r"))
                       if _is_red_run(r)
-                      and "".join(t.text or "" for t in r.iter(qn("w:t"))).strip() == "？"]
+                      and any(q in "".join(t.text or "" for t in r.iter(qn("w:t"))) for q in QM)]
         if not red_q_runs:
             continue
-        ptext = "".join(t.text or "" for t in p.iter(qn("w:t")))
+        q_count = sum(sum(t.text.count(q) for q in QM)
+                      for r in red_q_runs for t in r.iter(qn("w:t")) if t.text)
+        ptext = "".join(t.text or "" for t in p.iter(qn("w:t"))).replace("?", "？")
         for phrase, values in INLINE_PATTERNS:
-            if phrase in ptext and len(values) == len(red_q_runs):
-                for r, v in zip(red_q_runs, values):
+            if phrase in ptext and len(values) == q_count:
+                vi = 0
+                for r in red_q_runs:
                     for t in r.iter(qn("w:t")):
-                        t.text = str(v)
-                cnt_total += len(values)
+                        if t.text and vi < len(values):
+                            for q in QM:
+                                if q in t.text:
+                                    t.text = t.text.replace(q, str(values[vi]), 1)
+                                    vi += 1
+                                    break
+                cnt_total += vi
                 break
     return cnt_total
 
 
+def _purge_g000_db52(body):
+    """清理模板自带的 G000（贵州平塘）语境残留（栋哥 2026-08-20 确认清理）：
+    - 删除含"拟合老路"的 RED 示例句（直线长度核查/小结/第11章小结——md 已提供
+      "曲线间直线长度按规范要求执行"新句）
+    - 删除设计依据列表中《山区普通公路改扩建工程技术规范》（DB52/T 1609-2021）行
+    - 护栏等级选取依据句：删除 DB52 引用，保留 JTG D81-2017
+    说明：通用模板按 G000（贵州）项目制作，ST村/万笋 等重庆项目不适用贵州 DB52 规范。
+    只处理 body 直接子级段落（不进入 w:tbl，防破坏表格结构）。"""
+    removed = 0
+    for p in list(body):
+        if p.tag != qn("w:p"):
+            continue
+        full = "".join(t.text or "" for t in p.iter(qn("w:t"))).strip()
+        if not full:
+            continue
+        if "拟合老路" in full:
+            p.getparent().remove(p)
+            removed += 1
+            continue
+        if "DB52" in full or "1609" in full:
+            if "按照现行" in full:
+                # 护栏等级选取依据：保留 JTG D81-2017，删除 DB52 引用。
+                # 子串可能跨多个 run（w:t 拆分），按段落全文重写到首个 w:t，其余清空
+                # （保留首个 run 的格式属性）。
+                new_txt = re.sub(r"及《[^》]*》（DB52/T ?1609[-—]2021）", "", full)
+                ts = list(p.iter(qn("w:t")))
+                if ts:
+                    ts[0].text = new_txt
+                    for t in ts[1:]:
+                        t.text = ""
+                removed += 1
+            else:
+                # 设计依据列表行等：删除
+                p.getparent().remove(p)
+                removed += 1
+    return removed
+
+
+def _extract_md_facts(md_files, road_class=""):
+    """从 md 提取报告关键数值（设计速度/短直线处数/回头曲线/平曲线/竖曲线/平面交叉/交通量等）。
+
+    修复（2026-08-19）：_fill_inline_red_runs 的 INLINE_PATTERNS 曾硬编码 G888 项目（Vd=40）
+    数值（"本项目设计速度为40km/h"、"41处不满足240m"、"≥240m"等），此处改为从 md 提取真实值。
+    返回 dict（key 见代码）；提取不到返回 None（对应模式保留原值）。
+    """
+    if not md_files:
+        return None
+    def _pick(no):
+        """按文件名"第X章_标题.md"取章文本"""
+        for md_file in md_files:
+            if re.search(r"第%d章" % no, os.path.basename(md_file)):
+                try:
+                    return open(md_file, encoding="utf-8").read()
+                except Exception:
+                    return None
+        return None
+    ch2 = _pick(2)
+    ch4 = _pick(4)
+    ch5 = _pick(5)
+    ch7 = _pick(7)
+    ch8 = _pick(8)
+    ch9 = _pick(9)
+
+    def _f(regex, text, group=1, default=None):
+        m = re.search(regex, text or "")
+        try:
+            return m.group(group) if m else default
+        except (IndexError, AttributeError):
+            return default
+
+    facts = {}
+    # 设计速度：第5章"本项目设计速度为30km/h"（取第一个，无空格格式）
+    m_ds = re.search(r"本项目(?:采用)?设计速度(?:为)?\s*(\d+)\s*km/h", ch5 or "")
+    if m_ds:
+        facts["design_speed"] = int(m_ds.group(1))
+    else:
+        m_ds = re.search(r"设计速度(?:为)?\s*(\d+)\s*km/h", ch5 or "")
+        if m_ds:
+            facts["design_speed"] = int(m_ds.group(1))
+    # 公路等级：表单（用户权威选择）优先；否则从第5章"设计速度...的X级公路"提取
+    if road_class:
+        facts["road_class"] = road_class
+    else:
+        m_rc = re.search(r"本项目(?:采用)?设计速度(?:\d+km/h)?的([一二三四]级公路)(?:技术标准)?", ch5 or "")
+        if m_rc:
+            facts["road_class"] = m_rc.group(1)
+    # 同向/反向短直线处数
+    m_s = re.search(r"同向曲线间直线长度有(\d+)处不满足", ch5 or "")
+    if m_s:
+        facts["same_short"] = int(m_s.group(1))
+    m_r = re.search(r"反向曲线间直线长度有(\d+)处不满足", ch5 or "")
+    if m_r:
+        facts["rev_short"] = int(m_r.group(1))
+    # 回头曲线
+    m_h = re.search(r"全线共设置(\d+)处回头曲线", ch5 or "")
+    if m_h:
+        facts["switchback_n"] = int(m_h.group(1))
+    elif re.search(r"本项目全线无回头曲线", ch5 or ""):
+        facts["switchback_n"] = 0
+    m_hd = re.search(r"其间距分别为([\d.]+m(?:、[\d.]+m)*)", ch5 or "")
+    if m_hd:
+        facts["switchback_gaps"] = [x.strip() for x in m_hd.group(1).split("、")]
+    # 最短平曲线长度 + 处数
+    m_lc = re.search(r"最短平曲线长度为([\d.]+)m", ch5 or "")
+    if m_lc:
+        facts["min_curve_len"] = m_lc.group(1)
+    m_lc_n = re.search(r"共有(\d+)处平曲线长度满足规范规定的最小值要求", ch5 or "")
+    if m_lc_n:
+        facts["curve_len_between"] = int(m_lc_n.group(1))
+    # 缓和曲线最小长度
+    m_sp = re.search(r"缓和曲线长度最小值为([\d.]+)m", ch5 or "")
+    if m_sp:
+        facts["min_spiral"] = m_sp.group(1)
+    # 最大纵坡
+    m_g = re.search(r"最大纵坡为([\d.]+)%", ch5 or "")
+    if m_g:
+        facts["max_grade"] = m_g.group(1)
+    # 竖曲线最小半径
+    m_cv = re.search(r"凸形竖曲线最小半径为([\d.]+)m", ch5 or "")
+    if m_cv:
+        facts["convex_radius"] = m_cv.group(1)
+    m_av = re.search(r"凹(?:型|形)竖曲线最小半径为([\d.]+)m", ch5 or "")
+    if m_av:
+        facts["concave_radius"] = m_av.group(1)
+    # 上行/下行平曲线半径不满足处数（运行速度核查）
+    m_br = (re.search(r"上行方向共有(\d+)处、下行方向共有(\d+)处平曲线半径不满足", ch5 or "")
+            or re.search(r"上行方向有(\d+)处、下行方向有(\d+)处平曲线半径不满足", ch5 or ""))
+    if m_br:
+        facts["up_bad_r"] = int(m_br.group(1))
+        facts["down_bad_r"] = int(m_br.group(2))
+    # 小偏角/S型/卵形
+    m_sa = re.search(r"共存在(\d+)处小偏角", ch5 or "")
+    if m_sa:
+        facts["small_angle"] = int(m_sa.group(1))
+    elif re.search(r"本项目全线无小偏角", ch5 or ""):
+        facts["small_angle"] = 0
+    m_sy = re.search(r"存在(\d+)处S型曲线", ch5 or "")
+    if m_sy:
+        facts["s_curve"] = int(m_sy.group(1))
+    m_ov = re.search(r"存在(\d+)处卵型曲线", ch5 or "")
+    if m_ov:
+        facts["o_curve"] = int(m_ov.group(1))
+    # 视距不足处数（兼容两种句式：
+    # ①md ST村"上行方向有X处、下行方向有X处曲线路段…存在不足"（顿号在"处"后）
+    # ②G000"上行方向共有X处曲线路段…存在不足，下行方向共有X处曲线路段…存在不足"）
+    m_vs1 = (re.search(r"上行方向有(\d+)处、下行方向有(\d+)处曲线路段小型车停车视距存在不足", ch5 or "")
+             or re.search(r"上行方向共有(\d+)处曲线路段小型车停车视距存在不足，下行方向共有(\d+)处曲线路段小型车停车视距存在不足", ch5 or ""))
+    if m_vs1:
+        facts["sight_sm_up"], facts["sight_sm_dn"] = int(m_vs1.group(1)), int(m_vs1.group(2))
+    m_vl1 = (re.search(r"上行方向有(\d+)处、下行方向有(\d+)处曲线路段大型车停车视距存在不足", ch5 or "")
+             or re.search(r"上行方向共有(\d+)处曲线路段大型车停车视距存在不足，下行方向共有(\d+)处曲线路段大型车停车视距存在不足", ch5 or ""))
+    if m_vl1:
+        facts["sight_lg_up"], facts["sight_lg_dn"] = int(m_vl1.group(1)), int(m_vl1.group(2))
+    m_vm = (re.search(r"上行方向有(\d+)处、下行方向有(\d+)处曲线路段会车视距存在不足", ch5 or "")
+            or re.search(r"上行方向共有(\d+)处曲线路段会车视距存在不足，下行方向共有(\d+)处曲线路段会车视距存在不足", ch5 or ""))
+    if m_vm:
+        facts["sight_meet_up"], facts["sight_meet_dn"] = int(m_vm.group(1)), int(m_vm.group(2))
+    m_vo = (re.search(r"上行方向有(\d+)处、下行方向有(\d+)处曲线路段超车视距存在不足", ch5 or "")
+            or re.search(r"上行方向共有(\d+)处圆曲线路段超车视距存在不足，下行方向共有(\d+)处圆曲线路段超车视距存在不足", ch5 or ""))
+    if m_vo:
+        facts["sight_over_up"], facts["sight_over_dn"] = int(m_vo.group(1)), int(m_vo.group(2))
+    # 路基宽度
+    m_rw = re.search(r"路基宽度(?:为|：)?\s*([\d.]+)\s*m", ch5 or "")
+    if m_rw:
+        facts["roadway_width"] = m_rw.group(1)
+    # 平面交叉（第9章）
+    m_jn = re.search(r"共设置(\d+)处平面交叉", ch9 or "")
+    if m_jn:
+        facts["junction_n"] = int(m_jn.group(1))
+    m_jd = re.search(r"平均间距([\d.]+)m", ch9 or "")
+    if m_jd:
+        facts["junction_dist"] = m_jd.group(1)
+    m_jf = re.search(r"除开(\d+)处机耕道", ch9 or "")
+    if m_jf:
+        facts["junction_farm"] = int(m_jf.group(1))
+    # 特征年交通量（第2章）
+    m_tv = re.search(r"约(\d+)\s*pcu/d", ch2 or "")
+    if m_tv:
+        facts["traffic_volume"] = m_tv.group(1)
+    # ---- 第4章 V85 运行速度区间（4.2/4.3/4.4，替换 G888 硬编码）----
+    m42u = re.search(
+        r"上行方向小型车运行速度基本保持在(\d+)km/h～(\d+)km/h之间，大型车运行速度基本保持在(\d+)km/h～(\d+)km/h之间",
+        ch4 or "")
+    if m42u:
+        facts["v85_42_up"] = [m42u.group(i) for i in range(1, 5)]
+    m42d = re.search(
+        r"下行方向小型车运行速度基本保持在(\d+)km/h～(\d+)km/h之间，大型车运行速度基本保持在(\d+)km/h～(\d+)km/h之间",
+        ch4 or "")
+    if m42d:
+        facts["v85_42_dn"] = [m42d.group(i) for i in range(1, 5)]
+    m44 = re.search(
+        r"根据运行速度预测结果，本项目上行方向车辆运行速度较为离散，小型车保持在(\d+)km/h～(\d+)km/h之间，大型车保持在(\d+)km/h～(\d+)km/h之间；"
+        r"下行方向小型车保持在(\d+)km/h～(\d+)km/h之间，大型车保持在(\d+)km/h～(\d+)km/h之间",
+        ch4 or "")
+    if m44:
+        facts["v85_44"] = [m44.group(i) for i in range(1, 9)]
+    # ---- 第4章 运行速度协调性不良路段处数（无不良 → 0）----
+    def _bad_n(direction, car):
+        pat = direction + "方向" + car + r"[^。]*?存在(\d+)处"
+        m = re.search(pat, ch4 or "")
+        if m:
+            return int(m.group(1))
+        if re.search(direction + "方向" + car + r"[^。]*不存在不良路段", ch4 or ""):
+            return 0
+        return None
+    for dk, car in (("up", "小型车"), ("up", "大型车"), ("dn", "小型车"), ("dn", "大型车")):
+        dir_cn = "上行" if dk.startswith("up") else "下行"
+        v = _bad_n(dir_cn, car)
+        if v is not None:
+            facts["bad_%s_%s" % (dk, "s" if car == "小型车" else "l")] = v
+    # ---- 第7/8章 桥隧横断面指标（无桥/无隧时不提取，调用方填"？"保留红字）----
+    m_bs = re.search(r"本项目桥梁横断面组成为[：:]?([\d.]+m护栏\+[\d.]+m车行道\+[\d.]+m护栏=[\d.]+m)", ch7 or "")
+    if m_bs:
+        facts["bridge_section"] = re.findall(r"[\d.]+", m_bs.group(1))
+    m_ts = re.search(r"本项目隧道横断面指标为[：:]?([\d.]+m=[\d.]+m（检修道）\+[\d.]+m（路缘带）\+[\d.]+m（行车道）\+[\d.]+m（行车道）\+[\d.]+m（路缘带）\+[\d.]+m（检修道）)", ch8 or "")
+    if m_ts:
+        facts["tunnel_section"] = re.findall(r"[\d.]+", m_ts.group(1))
+    m_eb = re.search(r"紧急停车带宽度为([\d.]+)m，有效长度为([\d.]+)m，渐变段长度为([\d.]+)m", ch5 or "")
+    if m_eb:
+        facts["emergency_bay"] = [m_eb.group(1), m_eb.group(2), m_eb.group(3)]
+    return facts
+
+
 def _extract_capacity_values(md_files):
     """从 md 提取「设计通行能力/v/C/服务水平」数字（栋哥 2026-08-17：2.3.2 服务水平具体数字）。
-    匹配 md（四）服务水平段落：…设计通行能力为373(veh/h)，v/C=311/373=0.830，服务水平为四级，满足要求。
-    返回 ["373(veh/h)", "311/373=0.830", "四级"] 或 None。"""
+    匹配 md（四）服务水平段落：…设计通行能力为C_d(veh/h)，v/C=DHV/C_d=v/C，服务水平为LEVEL，结论…
+    返回 [C_d(veh/h), v/C算式, LEVEL] 或 None。
+    不匹配"满足要求/不满足要求"等结论文字——结论由 _adjust_service_level_conclusion 按 v/C 动态判断。
+    """
     if not md_files:
         return None
     for md_file in md_files:
@@ -1709,7 +2274,7 @@ def _extract_capacity_values(md_files):
         except Exception:
             continue
         m = re.search(
-            r"设计通行能力为(\d+\(veh/h\))，v/C=(\d+/\d+=[\d.]+)，服务水平为([^，。]+)，满足要求",
+            r"设计通行能力为(\d+\(veh/h\))，v/C=(\d+/\d+=[\d.]+)，服务水平为([^，。]+)",
             text)
         if m:
             return [m.group(1), m.group(2), m.group(3)]
@@ -1803,6 +2368,37 @@ def _fill_images(doc, md_files):
     return replaced
 
 
+def _adjust_service_level_conclusion(body):
+    """按 v/C 动态替换模板 2.3.2（四）服务水平段落末尾的"满足要求"判断（栋哥 2026-08-19）。
+    模板 177 行走硬编码"满足要求"，v/C>1 时应改为"超出设计通行能力"等。"""
+    import re as _re
+    cnt = 0
+    for p in body.iter(qn("w:p")):
+        ptext = "".join(t.text or "" for t in p.iter(qn("w:t")))
+        if "设计通行能力为" not in ptext or "v/C" not in ptext:
+            continue
+        m = _re.search(r"v/C=[\d.]+/[\d.]+=([\d.]+)", ptext)
+        if not m:
+            continue
+        try:
+            vc = float(m.group(1))
+        except (TypeError, ValueError):
+            continue
+        if vc <= 1.0:
+            new_judge = "满足要求"
+        else:
+            new_judge = "实际交通量已超出设计通行能力，不能满足要求"
+        replaced = False
+        for t in p.iter(qn("w:t")):
+            if t.text and "满足要求" in t.text:
+                t.text = t.text.replace("满足要求", new_judge)
+                replaced = True
+                break
+        if replaced:
+            cnt += 1
+    return cnt
+
+
 def _fill_design_speed_text(doc, design_speed):
     """按设计速度动态替换模板里写死的竖曲线停车视距叙述（栋哥 2026-08-13）。
     模板第5章「凸形竖曲线停车视距/凹形竖曲线停车视距」两段写死"40km/h/40m/402m/445m"，
@@ -1888,7 +2484,11 @@ def _normalize_tables(doc, available_width=8500, skip_tbls=None):
 def _fix_gridspan_consistency(doc, skip_tbls=None):
     """统一数据表各列的 gridSpan（栋哥 2026-08-13 反馈数据表设计速度跨列错位）。
     表内同一逻辑列的所有 tc 必须用一致的 gridSpan。取每"逻辑列"位置的 gridSpan 众数。
-    skip_tbls：规范条文值表（含 vMerge/gridSpan 合并结构，模板原样保留）跳过。"""
+    skip_tbls：规范条文值表（含 vMerge/gridSpan 合并结构，模板原样保留）跳过。
+
+    【栋哥 2026-08-20 修复】改为**按行分别统计 majority**：r0 表头行 r1 子表头行
+    gridSpan 设计不同（r0 可跨列如"桩号范围 gs=2"、r1 子表头每 tc gs=1），
+    跨行 majority 会错误把 r1 子表头改成 gs=2。"""
     body = doc.element.body
     skip_tbls = skip_tbls or set()
     fixed = 0
@@ -1896,27 +2496,49 @@ def _fix_gridspan_consistency(doc, skip_tbls=None):
         if tbl in skip_tbls:
             continue
         trs = tbl.findall(qn("w:tr"))
-        # 收集每逻辑列位置的 gridSpan 计数（跳过 vMerge=continue 的 tc，它们继承起始 tc 位置）
-        col_counts = {}
-        for tr in trs:
-            ci = 0
-            for tc in tr.findall(qn("w:tc")):
-                tcPr = tc.find(qn("w:tcPr"))
-                vm = tcPr.find(qn("w:vMerge")) if tcPr is not None else None
-                is_continue = vm is not None and (vm.get(qn("w:val")) or "continue") == "continue"
-                gs = 1
-                if tcPr is not None and not is_continue:
-                    gs_el = tcPr.find(qn("w:gridSpan"))
-                    if gs_el is not None:
-                        gs = int(gs_el.get(qn("w:val")) or 1)
-                if not is_continue:
-                    col_counts.setdefault(ci, {})
-                    col_counts[ci][gs] = col_counts[ci].get(gs, 0) + 1
-                    ci += gs
-        # 取每列最大 gridSpan（保留模板设计的跨列特性）
-        majority = {ci: max(counts.keys()) for ci, counts in col_counts.items()}
-        # 应用：把不一致的 gridSpan 改为目标值；vMerge=continue 的 tc 删 gridSpan（继承起始）
-        for tr in trs:
+        if len(trs) < 2:
+            # 单层表，按全表 majority
+            col_counts = {}
+            for tr in trs:
+                ci = 0
+                for tc in tr.findall(qn("w:tc")):
+                    tcPr = tc.find(qn("w:tcPr"))
+                    vm = tcPr.find(qn("w:vMerge")) if tcPr is not None else None
+                    is_continue = vm is not None and (vm.get(qn("w:val")) or "continue") == "continue"
+                    gs = 1
+                    if tcPr is not None and not is_continue:
+                        gs_el = tcPr.find(qn("w:gridSpan"))
+                        if gs_el is not None:
+                            gs = int(gs_el.get(qn("w:val")) or 1)
+                    if not is_continue:
+                        col_counts.setdefault(ci, {})
+                        col_counts[ci][gs] = col_counts[ci].get(gs, 0) + 1
+                        ci += gs
+            row_majority = {ci: max(counts, key=lambda k: (counts[k], k)) for ci, counts in col_counts.items()}
+            majority_per_row = [row_majority]
+        else:
+            # 多层表头：按行分别统计
+            majority_per_row = []
+            for tr in trs:
+                col_counts = {}
+                ci = 0
+                for tc in tr.findall(qn("w:tc")):
+                    tcPr = tc.find(qn("w:tcPr"))
+                    vm = tcPr.find(qn("w:vMerge")) if tcPr is not None else None
+                    is_continue = vm is not None and (vm.get(qn("w:val")) or "continue") == "continue"
+                    gs = 1
+                    if tcPr is not None and not is_continue:
+                        gs_el = tcPr.find(qn("w:gridSpan"))
+                        if gs_el is not None:
+                            gs = int(gs_el.get(qn("w:val")) or 1)
+                    if not is_continue:
+                        col_counts.setdefault(ci, {})
+                        col_counts[ci][gs] = col_counts[ci].get(gs, 0) + 1
+                        ci += gs
+                # 行内 majority：取该行出现次数最多的 gridSpan（多数派），平局取 max
+                majority_per_row.append({ci: max(counts, key=lambda k: (counts[k], k)) for ci, counts in col_counts.items()})
+        # 应用：每行按其 own majority 修正
+        for tr, majority in zip(trs, majority_per_row):
             ci = 0
             for tc in tr.findall(qn("w:tc")):
                 tcPr = tc.find(qn("w:tcPr"))
@@ -1934,7 +2556,11 @@ def _fix_gridspan_consistency(doc, skip_tbls=None):
                     gs_el = tcPr.find(qn("w:gridSpan"))
                     if gs_el is not None:
                         gs = int(gs_el.get(qn("w:val")) or 1)
-                target = majority.get(ci, gs)
+                # majority 是 {col_idx: gridSpan} dict；target 取 ci 位置的值
+                if isinstance(majority, dict) and ci in majority:
+                    target = majority[ci]
+                else:
+                    target = gs
                 if gs != target:
                     if tcPr is None:
                         tcPr = OxmlElement("w:tcPr")
@@ -1953,7 +2579,8 @@ def _fix_gridspan_consistency(doc, skip_tbls=None):
 
 
 def template_fill_docx(md_files, out_path, tpl_path, project_name="", consultant="",
-                       report_date="", design_stage="", project_no="", design_speed="40"):
+                       report_date="", design_stage="", project_no="", design_speed="40",
+                       road_class=""):
     """模板填空法合成 docx（栋哥 2026-08-12 方案，D1-A/D2-A/D3-A）。
     保留模板正文骨架，红色标记位置填充 md 个性化内容；封面/页眉 token 替换。"""
     shutil.copy(tpl_path, out_path)
@@ -2104,9 +2731,11 @@ def template_fill_docx(md_files, out_path, tpl_path, project_name="", consultant
     chapters = _parse_md_sections(md_files)
     _fill_red_paras(body, chapters)
     normative_elems = _fill_tables(body, chapters)
-    _fill_inline_red_runs(body, md_files)
+    _fill_inline_red_runs(body, md_files, road_class=road_class)
+    _purge_g000_db52(body)
     _fill_images(doc, md_files)
     _fill_design_speed_text(doc, design_speed)
+    _adjust_service_level_conclusion(body)
     _fix_gridspan_consistency(doc, skip_tbls=normative_elems)
     _normalize_tables(doc, skip_tbls=normative_elems)
 

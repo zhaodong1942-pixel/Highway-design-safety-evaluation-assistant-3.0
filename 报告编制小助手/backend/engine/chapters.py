@@ -371,19 +371,23 @@ def gen_ch4(data, form, v85_result):
     md.append("")
     md.append("**表4.1-2 初始运行速度（km/h）**")
     md.append("")
-    md.append("| 设计速度（km/h） | 80 | 60 | 40 |")
-    md.append("| --- | --- | --- | --- |")
-    md.append("| 初始运行速度V0 | 小型车 | 80 | 60 | 40 |")
-    md.append("| 初始运行速度V0 | 大型车 | 60 | 40 | 30 |")
+    # 表 4.1-2/4.1-3：B.4.4 原文 80/60/40 + 30/20 外推值，统一从 v85_engine.PARAMS 动态生成（防硬编码漂移）
+    from engine import v85_engine as _v85_tbl
+    _ds_list = [80, 60, 40, 30, 20]
+    _par = _v85_tbl.PARAMS
+    md.append("| 设计速度（km/h） | " + " | ".join(str(d) for d in _ds_list) + " |")
+    md.append("| --- | " + " | ".join("---" for _ in _ds_list) + " |")
+    md.append("| 初始运行速度V0 | 小型车 | " + " | ".join(str(int(_par[d]["小"]["V0"])) for d in _ds_list) + " |")
+    md.append("| 初始运行速度V0 | 大型车 | " + " | ".join(str(int(_par[d]["大"]["V0"])) for d in _ds_list) + " |")
     md.append("")
     md.append("②期望运行速度和推荐加速度值按下表确定。")
     md.append("")
     md.append("**表4.1-3 期望速度（km/h）**")
     md.append("")
-    md.append("| 设计速度（km/h） | 80 | 60 | 40 |")
-    md.append("| --- | --- | --- | --- |")
-    md.append("| 期望速度Ve | 小型车 | 105 | 85 | 65 |")
-    md.append("| 期望速度Ve | 大型车 | 75 | 70 | 50 |")
+    md.append("| 设计速度（km/h） | " + " | ".join(str(d) for d in _ds_list) + " |")
+    md.append("| --- | " + " | ".join("---" for _ in _ds_list) + " |")
+    md.append("| 期望速度Ve | 小型车 | " + " | ".join(str(int(_par[d]["小"]["Ve"])) for d in _ds_list) + " |")
+    md.append("| 期望速度Ve | 大型车 | " + " | ".join(str(int(_par[d]["大"]["Ve"])) for d in _ds_list) + " |")
     md.append("")
     md.append("**表4.1-4 推荐加速度值**")
     md.append("")
@@ -617,6 +621,7 @@ def gen_ch4(data, form, v85_result):
 def gen_ch5(data, form):
     name = _name(data, form)
     ds = _F(form, "design_speed") if _F(form, "design_speed") != "？" else _d(data, "design_speed", "？")
+    rc = _F(form, "road_class") if _F(form, "road_class") != "？" else _d(data, "road_class", "？")
     std = calcs.alignment_standards(_num(_d(data, "design_speed"), 0))
     sight = calcs.sight_standards(_num(_d(data, "design_speed"), 0))
     vc = calcs.vertical_curve_standards(_num(_d(data, "design_speed"), 0))
@@ -716,7 +721,7 @@ def gen_ch5(data, form):
     md.append("")
     md.append("#### 会车视距")
     md.append("")
-    md.append("本项目为双车道二级公路，会车视距要求为%s m，经核查满足要求。" % sight["meeting"])
+    md.append("本项目为双车道%s，会车视距要求为%s m，经核查满足要求。" % (rc if rc != "？" else "公路", sight["meeting"]))
     md.append("")
     md.append("#### 超车视距")
     md.append("")
@@ -1633,7 +1638,8 @@ def generate_all(project, data, form, v85_result, out_md_dir, progress=None,
         with open(path, "w", encoding="utf-8") as f:
             f.write(md)
         results.append({"no": ch["no"], "title": ch["title"], "file": ch["file"],
-                        "md": md, "path": path, "skill": used_skill})
+                        "md": md, "path": path, "skill": used_skill,
+                        "error": (sr or {}).get("error") or ""})
     # ---- 一致性校验（MDSS；第1~3章合并校验，第4~12章按章校验；未配置 golden 自动跳过） ----
     try:
         from config import GOLDEN_CH1_3, GOLDEN_CHAPTERS, CONSISTENCY_ALLOW

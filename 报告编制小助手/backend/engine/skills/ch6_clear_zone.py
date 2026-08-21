@@ -25,6 +25,17 @@
 关键输入缺失时对应位置输出"？"并在末尾附"待补数据清单"，不做臆测填充。
 """
 
+import os
+import sys
+# 子进程 cwd=engine/skills/，Python sys.path[0]=脚本目录不含 backend/ 与 engine/。
+# 本脚本两处依赖：188 行 `from rules import ...`（需 engine/ 在 sys.path，
+# 让 engine/rules.py 作顶级模块 rules）；189 行 `from engine.rules import ...`（需 backend/ 在
+# sys.path，让 engine 作顶级包）。同时加入两个目录。
+_BACKEND = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+_ENGINE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, _BACKEND)
+sys.path.insert(0, _ENGINE)
+
 import argparse
 import json
 import sys
@@ -177,12 +188,20 @@ def calc_computed_clear_zone(p):
 def guardrail_check(p):
     """护栏设置核查要点（JTG D81-2017 表6.2.2）。"""
     speed = int(p.get("design_speed", 40))
-    if speed == 40:
-        level_rule = ("本项目为设计速度40km/h的二级公路，路基护栏防护等级按"
-                      "《公路交通安全设施设计规范》（JTG D81—2017）选取，"
-                      "二级公路设计速度40km/h时，事故严重程度低时采用二（B）级、"
-                      "中时采用三（A）级、高时采用四（SB）级护栏。"
-                      "按照本项目路基横断面划分，设置护栏路段需对路基加宽50cm，确保护栏设置条件。")
+    rc = p.get("road_class", "二级公路")
+    if speed in (40, 30, 20):  # 仅二/三/四级公路可能设路侧护栏；按当前公路等级查表
+        from rules import GUARDRAIL_LEVEL
+        from engine.rules import guardrail_level as _gl
+        levels = _gl(rc, speed)
+        if levels:
+            level_rule = (f"本项目为设计速度{speed}km/h的{rc}，路基护栏防护等级按"
+                          f"《公路交通安全设施设计规范》（JTG D81—2017）表6.2.2选取，"
+                          f"该等级公路设计速度{speed}km/h时，事故严重程度低时采用{levels[0]}、"
+                          f"中时采用{levels[1]}、高时采用{levels[2]}级护栏。"
+                          )
+        else:
+            level_rule = ("本项目路基护栏防护等级按《公路交通安全设施设计规范》（JTG D81—2017）选取，"
+                          "具体等级需结合事故严重程度论证。")
     else:
         level_rule = "护栏防护等级按《公路交通安全设施设计规范》（JTG D81—2017）表6.2.2选取。"
     return {

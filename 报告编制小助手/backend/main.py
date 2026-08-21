@@ -25,13 +25,30 @@ from generator import md_gen, docx_gen
 
 app = FastAPI(title="公路项目安全性评价报告编制小助手")
 
+# 前端 HTML/JS/CSS 强制不缓存：避免字段新增/调整后浏览器仍读旧版（2026-08-19 栋哥反馈公路等级字段不显示）
+_NO_CACHE = {"Cache-Control": "no-cache, no-store, must-revalidate", "Pragma": "no-cache", "Expires": "0"}
+
+
+class NoCacheStaticFiles(StaticFiles):
+    """StaticFiles 子类：每次响应都带 no-cache 头，避免前端缓存阻碍迭代"""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+
+    async def get_response(self, path, scope):
+        resp = await super().get_response(path, scope)
+        for k, v in _NO_CACHE.items():
+            resp.headers[k] = v
+        return resp
+
+
 # 静态前端
-app.mount("/static", StaticFiles(directory=FRONTEND_DIR), name="static")
+app.mount("/static", NoCacheStaticFiles(directory=FRONTEND_DIR), name="static")
 
 
 @app.get("/")
 def index():
-    return FileResponse(os.path.join(FRONTEND_DIR, "index.html"))
+    return FileResponse(os.path.join(FRONTEND_DIR, "index.html"), headers=_NO_CACHE)
 
 
 @app.get("/api/health")
@@ -182,8 +199,17 @@ def generate(pid: str = Form(...), form_json: str = Form("{}")):
             data.get("project_name", ""), data, form, v85_result, md_dir,
             progress, files=files, skill_work_dir=skill_dir)
         skill_used = [c["no"] for c in ch_results if c.get("skill")]
+        # 2026-08-20 修复：第11章（结论技能）失败也上报前端——
+        # 此前仅报 5~10 章，第11章技能失败被静默回退内置生成器（gen_ch11 硬编码
+        # ？占位汇总表），导致"安全性评价问题和建议汇总"表无数据且无任何提示。
         skill_failed = [c["no"] for c in ch_results
-                        if c["no"] in (5, 6, 7, 8, 9, 10) and not c.get("skill")]
+                        if c["no"] in (5, 6, 7, 8, 9, 10, 11) and not c.get("skill")]
+        # 失败原因明细（栋哥 2026-08-20：前端展示具体错误，便于排查"为什么失败"）
+        skill_failed_msgs = {
+            c["no"]: c.get("error") or "技能执行失败"
+            for c in ch_results
+            if c["no"] in (5, 6, 7, 8, 9, 10, 11) and not c.get("skill")
+        }
         # 第1~3章一致性校验结果（generate_all 已自动执行，未配置 golden 时为 None）
         consistency = next((c.get("consistency") for c in ch_results
                             if c.get("consistency")), None)
@@ -220,7 +246,8 @@ def generate(pid: str = Form(...), form_json: str = Form("{}")):
                     report_date=form.get("report_date") or "",
                     design_stage=form.get("design_stage") or "",
                     project_no=form.get("project_no") or "",
-                    design_speed=form.get("design_speed") or data.get("design_speed") or "40")
+                    design_speed=form.get("design_speed") or data.get("design_speed") or "40",
+                    road_class=form.get("road_class") or "")
                 used_template = True
                 print("模板填空法合成成功")
             except Exception as e:
@@ -260,6 +287,7 @@ def generate(pid: str = Form(...), form_json: str = Form("{}")):
             "v85_error": v85_result.get("error"),
             "skills_used": skill_used,
             "skills_failed": skill_failed,
+            "skills_failed_msgs": skill_failed_msgs,
             "consistency": consistency,
             "template_mode": "template" if used_template else "from_scratch",
         }
@@ -383,7 +411,8 @@ def assemble_docx(pid: str = Form(...)):
                     report_date=form.get("report_date") or "",
                     design_stage=form.get("design_stage") or "",
                     project_no=form.get("project_no") or "",
-                    design_speed=form.get("design_speed") or data.get("design_speed") or "40")
+                    design_speed=form.get("design_speed") or "40",
+                    road_class=form.get("road_class") or "")
                 used_template = True
                 print("assemble_docx: 模板填空法合成成功")
             except Exception as e:

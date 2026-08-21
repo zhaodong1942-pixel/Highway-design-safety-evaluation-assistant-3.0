@@ -105,11 +105,152 @@ def fmt_range(p0, p1):
 # ============================================================
 # 3. 基础数据解析 (xlsx)
 # ============================================================
-def parse_horizontal(zt_path):
-    """解析直线曲线转角表: 提取主曲线(有R值的行)
-    返回: [{jd, R, ls1, ls2, zh, hy, qz, yh, hz, L}, ...] 按zh排序
-    列索引约定(通用表): 0交点号 5半径 6/7缓和曲线长 13~17 ZH/HY/QZ/YH/HZ
+def _norm_cell(v):
+    """单元格去空白（含全角空格）"""
+    return re.sub(r"\s+", "", str(v or ""))
+
+
+def _locate_qz_col(rows):
+    """在表头行中智能定位'曲线中点(QZ)'列索引。
+    标准直曲表（多行表头）QZ 列含'曲线中点'；找不到返回 None（回退旧约定）。
     """
+    for row in rows[:14]:
+        for j, cell in enumerate(row):
+            if cell is None:
+                continue
+            norm = _norm_cell(cell)
+            if "曲线中点" in norm and "起点" not in norm and "终点" not in norm:
+                return j
+    return None
+
+
+def _locate_grade_cols(rows):
+    """定位纵坡表'+/−'纵坡值列：返回 (plus_col, minus_col)；找不到返回 (7, 8) 旧约定"""
+    plus = minus = None
+    for row in rows[:12]:
+        for j, cell in enumerate(row):
+            if cell is None:
+                continue
+            norm = _norm_cell(cell)
+            if norm == "+" and plus is None:
+                plus = j
+            elif norm in ("-", "－") and minus is None:
+                minus = j
+        if plus is not None and minus is not None:
+            break
+    return (plus if plus is not None else 7,
+            minus if minus is not None else 8)
+
+
+def parse_horizontal_rows(rows):
+    """从转角表 rows（已清洗、去空行）解析主曲线。
+
+    特性（修复 2026-08-19）：
+      1. 智能定位 QZ 列（'曲线中点'）→ ZH/HY/QZ/YH/HZ = qz-2..qz+2；
+         无关键词时回退旧约定 13~17（兼容老表）
+      2. 数据行判据：交点号为 JD\d+（或 JDxx）且第5列（半径）为数字，
+         天然跳过标题/表头/列编号行/直线段行
+      3. HZ 缺失 fallback：先取曲线长(第9列) → 再 R×α+Ls1+Ls2 → 再下一条曲线 ZH
+    返回: [{jd, R, ls1, ls2, zh, hy, qz, yh, hz, L}, ...] 按 zh 排序
+    """
+    qz_col = _locate_qz_col(rows)
+    if qz_col is not None and qz_col >= 3 and qz_col + 2 < len(rows[0]):
+        zh_i, hy_i, qz_i, yh_i, hz_i = (qz_col - 2, qz_col - 1, qz_col,
+                                        qz_col + 1, qz_col + 2)
+    else:  # 旧约定回退：13~17（兼容既有项目）
+        zh_i, hy_i, qz_i, yh_i, hz_i = 13, 14, 15, 16, 17
+    R_i, Ls1_i, Ls2_i, Lc_i = 5, 6, 7, 9
+
+    def _cell(r, i):
+        return str(r[i]).strip() if i < len(r) and r[i] is not None else ""
+
+    raw = []
+    for r in rows:
+        if len(r) < 18:
+            continue
+        jd = _cell(r, 0)
+        if not re.match(r"^JD?\d+", jd, re.I):
+            continue  # 非交点行（表头/列编号/直线段/说明行）
+        try:
+            R = float(_cell(r, R_i))
+        except (TypeError, ValueError):
+            continue
+        zh = parse_stake(_cell(r, zh_i))
+        if zh is None:
+            # 单圆曲线（无缓和曲线）：第一缓和曲线起点列空，用圆曲线起点(ZY)列
+            zh = parse_stake(_cell(r, hy_i))
+        if zh is None:
+            continue
+        # HZ fallback 链
+        hz = parse_stake(_cell(r, hz_i))
+        if hz is None:
+            try:
+                Lc = float(_cell(r, Lc_i))  # 曲线长（含缓和曲线，直曲表第9列）
+                hz = zh + Lc
+            except (TypeError, ValueError):
+                hz = None
+        if hz is None:
+            angle = _cell(r, 4)
+            m_ang = re.search(r"([\d.]+)°([\d.]+)?′?([\d.]+)?″?", angle)
+            alpha = None
+            if m_ang:
+                deg = float(m_ang.group(1)) + (float(m_ang.group(2) or 0) / 60.0) \
+                    + (float(m_ang.group(3) or 0) / 3600.0)
+                alpha = math.radians(deg)
+            ls1 = _safe_float(_cell(r, Ls1_i))
+            ls2 = _safe_float(_cell(r, Ls2_i))
+            if alpha is not None:
+                hz = zh + R * alpha + ls1 + ls2
+        raw.append({
+            "jd": jd, "R": R,
+            "ls1": _safe_float(_cell(r, Ls1_i)),
+            "ls2": _safe_float(_cell(r, Ls2_i)),
+            "zh": zh, "hy": parse_stake(_cell(r, hy_i)),
+            "qz": parse_stake(_cell(r, qz_i)),
+            "yh": parse_stake(_cell(r, yh_i)),
+            "hz": hz, "L": (hz - zh) if hz else 0,
+        })
+    # 末级 fallback：HZ 仍未推定时用下一条曲线 ZH（相邻相接）
+    raw.sort(key=lambda c: c["zh"])
+    for i, c in enumerate(raw):
+        if not c["hz"] and i + 1 < len(raw):
+            nxt = raw[i + 1]["zh"]
+            if nxt and nxt > c["zh"]:
+                c["hz"] = nxt
+                c["L"] = nxt - c["zh"]
+    curves = [c for c in raw if c["hz"]]
+    # 附加原始字段（供 assemble_ch5 / 报告渲染使用）
+    jd_map = {}
+    for r in rows:
+        if len(r) < 18:
+            continue
+        jd = _cell(r, 0)
+        if re.match(r"^JD?\d+", jd, re.I):
+            jd_map[jd] = r
+    for c in curves:
+        r = jd_map.get(c["jd"])
+        if r is not None:
+            c["jd_sta"] = _cell(r, 3)
+            c["angle"] = _cell(r, 4)
+            c["Lc"] = _cell(r, Lc_i)
+            c["straight_len"] = _cell(r, 17)
+        else:
+            c.setdefault("jd_sta", "")
+            c.setdefault("angle", "")
+            c.setdefault("Lc", "")
+            c.setdefault("straight_len", "")
+    return curves
+
+
+def _safe_float(s):
+    try:
+        return float(s)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def parse_horizontal(zt_path):
+    """解析直线曲线转角表文件 → parse_horizontal_rows 的 curves（按 zh 排序）"""
     wb = openpyxl.load_workbook(zt_path, read_only=True, data_only=True)
     ws = wb.worksheets[0]
     rows = []
@@ -118,35 +259,47 @@ def parse_horizontal(zt_path):
         if any(v.strip() for v in vals):
             rows.append(vals)
     wb.close()
+    return parse_horizontal_rows(rows)
 
-    curves = []
-    for r in rows[2:]:  # 跳过2行表头
-        if len(r) < 18 or not r[0].strip() or not r[5].strip():
+
+def parse_vertical_rows(rows):
+    """从纵坡竖曲线表 rows（已清洗）解析变坡点。
+
+    修复（2026-08-19）：智能定位 '+ / −' 纵坡值列（原硬编码第7/8列），
+    兼容多行表头+列位偏移的表；找不到时回退旧约定。
+    返回: [{p, grade}, ...] 按桩号排序; grade 为变坡点后的纵坡(%)
+    """
+    plus_col, minus_col = _locate_grade_cols(rows)
+    stakes = []
+    i = 1
+    while i < len(rows):
+        row = rows[i]
+        if len(row) < 3 or not re.match(r"K\d+\+", _norm_cell(row[1])):
+            i += 1
             continue
-        try:
-            R = float(r[5])
-        except Exception:
-            continue
-        zh, hz = parse_stake(r[13]), parse_stake(r[17])
-        if zh is None or hz is None:
-            continue
-        curves.append({
-            "jd": r[0].strip(), "R": R,
-            "ls1": float(r[6]) if r[6].strip() else 0,
-            "ls2": float(r[7]) if r[7].strip() else 0,
-            "zh": zh, "hy": parse_stake(r[14]), "qz": parse_stake(r[15]),
-            "yh": parse_stake(r[16]), "hz": hz, "L": hz - zh,
-        })
-    curves.sort(key=lambda c: c["zh"])
-    return curves
+        p = parse_stake(_norm_cell(row[1]))
+        grade = None
+        if i + 1 < len(rows):
+            nxt = rows[i + 1]
+            for gi in (plus_col, minus_col):
+                if gi >= len(nxt) or nxt[gi] is None or not str(nxt[gi]).strip():
+                    continue
+                try:
+                    grade = float(nxt[gi])
+                    if gi == minus_col:
+                        grade = -abs(grade)  # 负坡列存绝对值时补负号
+                    break
+                except (TypeError, ValueError):
+                    pass
+        if p is not None:
+            stakes.append({"p": p, "grade": grade})
+        i += 2
+    stakes.sort(key=lambda s: s["p"])
+    return stakes
 
 
 def parse_vertical(zg_path):
-    """解析纵坡竖曲线表: 每2行一组(变坡点行+纵坡行)
-    返回: [{p, grade}, ...] 按桩号排序; grade为该变坡点后的纵坡(%)
-    列索引约定(通用表): 变坡点行[1]桩号[2]高程[3]凸半径[4]凹半径;
-                       纵坡行[7]/[8]为纵坡值(+/-)
-    """
+    """解析纵坡竖曲线表文件 → parse_vertical_rows 的变坡点列表"""
     wb = openpyxl.load_workbook(zg_path, read_only=True, data_only=True)
     ws = wb.worksheets[0]
     rows = []
@@ -155,29 +308,7 @@ def parse_vertical(zg_path):
         if any(v.strip() for v in vals):
             rows.append(vals)
     wb.close()
-
-    stakes = []
-    i = 1
-    while i < len(rows):
-        row = rows[i]
-        if len(row) < 3 or not re.match(r"K\d+\+", str(row[1]).strip()):
-            i += 1
-            continue
-        p = parse_stake(row[1])
-        grade = None
-        if i + 1 < len(rows):
-            nxt = rows[i + 1]
-            if len(nxt) >= 10:
-                for g in (nxt[7], nxt[8]):
-                    if g is not None and str(g).strip():
-                        try:
-                            grade = float(g)
-                            break
-                        except Exception:
-                            pass
-        stakes.append({"p": p, "grade": grade})
-        i += 2
-    stakes.sort(key=lambda s: s["p"])
+    return parse_vertical_rows(rows)
     return stakes
 
 

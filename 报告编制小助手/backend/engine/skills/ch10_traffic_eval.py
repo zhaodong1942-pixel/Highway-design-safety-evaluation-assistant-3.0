@@ -112,9 +112,11 @@ TPL_OTHER_SUGGEST = [
 
 
 def g(d, key, default=""):
-    """安全取字段（缺省返回默认值/空串）"""
+    """安全取字段（缺省/空串/占位符均返回默认值）"""
     v = d.get(key, default)
-    return default if v is None else v
+    if v is None or str(v).strip() in ("", "-", "—", "／"):
+        return default
+    return v
 
 
 # ================================================================
@@ -237,7 +239,8 @@ def build_report(p, pending):
     signs = p["signs"]
     ch = g(signs, "char_height", "？")
     if ch == "？":
-        pending.append("signs.char_height：指路标志汉字高度（cm，GB 5768.2-2022 40km/h档25~30cm，本项目采用值）")
+        pending.append("signs.char_height：指路标志汉字高度（cm，GB 5768.2-2022 {ds}km/h档25~30cm，本项目采用值）".format(
+            ds=int(float(g(prj, "design_speed", 40)))))
     cr = g(signs, "char_ratio", "1:1")
     L.append("本项目设计速度为{ds}km/h，路基宽度{rw}m，结合项目特点、视觉感官的舒适性和标志的可读性，以国标GB 5768.2-2022为基础，主线指路标志汉字高度均采用{ch}cm，汉字高宽比为{cr}，字间隔不小于字高的十分之一，汉字笔画粗为字高的十分之一。\n".format(
         ds=g(prj, "design_speed"), rw=g(prj, "roadway_width"), ch=ch, cr=cr))

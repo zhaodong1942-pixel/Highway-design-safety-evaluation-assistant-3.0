@@ -242,84 +242,30 @@ def fill_start_end(bridges):
 # ============================================================
 # 4. 直线曲线转角表/纵坡竖曲线表解析 (引线线形判定)
 # ============================================================
-def parse_horizontal(zt_path):
-    """解析直线曲线转角表: 提取主曲线(有R值的行)
-    返回: [{jd, R, ls1, ls2, zh, hy, qz, yh, hz}, ...] 按zh排序
-    列索引约定(通用表, 0基): 0交点号 5半径 6/7缓和曲线长 13~17 ZH/HY/QZ/YH/HZ
-    """
-    wb = openpyxl.load_workbook(zt_path, read_only=True, data_only=True)
-    ws = wb.worksheets[0]
-    rows = []
-    for row in ws.iter_rows(values_only=True):
-        vals = ["" if v is None else str(v) for v in row]
-        if any(v.strip() for v in vals):
-            rows.append(vals)
-    wb.close()
+def _v85():
+    """延迟加载上级 v85_engine（智能 QZ 列定位 + HZ fallback，统一解析口径）"""
+    import sys as _sys
+    import os as _os
+    _p = _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "..")
+    if _p not in _sys.path:
+        _sys.path.insert(0, _p)
+    from v85_engine import parse_horizontal as _ph, parse_vertical as _pv
+    return _ph, _pv
 
-    curves = []
-    for r in rows[2:]:
-        if len(r) < 18 or not r[0].strip() or not r[5].strip():
-            continue
-        try:
-            R = float(r[5])
-        except Exception:
-            continue
-        zh, hz = parse_stake(r[13]), parse_stake(r[17])
-        if zh is None or hz is None:
-            continue
-        curves.append({
-            "jd": r[0].strip(), "R": R,
-            "ls1": float(r[6]) if r[6].strip() else 0,
-            "ls2": float(r[7]) if r[7].strip() else 0,
-            "zh": zh, "hy": parse_stake(r[14]), "qz": parse_stake(r[15]),
-            "yh": parse_stake(r[16]), "hz": hz,
-        })
-    curves.sort(key=lambda c: c["zh"])
-    return curves
+
+def parse_horizontal(zt_path):
+    """解析直线曲线转角表: 提取主曲线（复用 v85_engine 智能解析：
+    多行表头/列编号行/直线段行过滤 + HZ 缺失 fallback）
+    返回: [{jd, R, ls1, ls2, zh, hy, qz, yh, hz}, ...] 按zh排序
+    """
+    _ph, _ = _v85()
+    return _ph(zt_path)
 
 
 def parse_vertical(zg_path):
-    """解析纵坡竖曲线表: 每2行一组(变坡点行+纵坡行)
-    返回: [{p, grade}, ...] 按桩号排序; grade为该变坡点后的纵坡(%)
-    列索引约定(通用表, 0基): 变坡点行[1]桩号[2]高程[3]凸半径[4]凹半径;
-                             纵坡行[7]/[8]为纵坡值(+/-)
-    """
-    wb = openpyxl.load_workbook(zg_path, read_only=True, data_only=True)
-    ws = wb.worksheets[0]
-    rows = []
-    for row in ws.iter_rows(values_only=True):
-        vals = ["" if v is None else str(v) for v in row]
-        if any(v.strip() for v in vals):
-            rows.append(vals)
-    wb.close()
-
-    stakes = []
-    i = 1
-    while i < len(rows):
-        row = rows[i]
-        if len(row) < 3 or not re.match(r"K\d+\+", str(row[1]).strip()):
-            i += 1
-            continue
-        p = parse_stake(row[1])
-        grade = None
-        if i + 1 < len(rows):
-            nxt = rows[i + 1]
-            if len(nxt) >= 10:
-                # 列7=纵坡＋(正值), 列8=纵坡－(负值)
-                if nxt[7] is not None and str(nxt[7]).strip():
-                    try:
-                        grade = float(nxt[7])
-                    except Exception:
-                        pass
-                elif nxt[8] is not None and str(nxt[8]).strip():
-                    try:
-                        grade = -abs(float(nxt[8]))
-                    except Exception:
-                        pass
-        stakes.append({"p": p, "grade": grade})
-        i += 2
-    stakes.sort(key=lambda s: s["p"])
-    return stakes
+    """解析纵坡竖曲线表: 复用 v85_engine 智能解析（'+ / −' 列定位）"""
+    _, _pv = _v85()
+    return _pv(zg_path)
 
 
 def grade_at_point(stakes, p):
