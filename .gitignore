@@ -23,6 +23,8 @@ node_modules/
 报告编制小助手/skills_work/
 报告编制小助手/**/__pycache__/
 报告编制小助手/*生成样例*.md
+报告编制小助手/backend/_regen_tmp.py
+报告编制小助手/backend/conclusion_result.json
 
 # ===== 本地记忆 / 配置（不入库）=====
 .workbuddy/
