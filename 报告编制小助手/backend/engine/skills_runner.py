@@ -31,10 +31,13 @@ TIMEOUT = 300
 def _run(script, args, cwd=None):
     """执行技能脚本，返回 (ok, stdout, stderr)"""
     cmd = [PY, os.path.join(SKILLS_DIR, script)] + [str(a) for a in args]
+    # Windows 管道模式下子进程 stdout 默认按系统代码页（GBK）编码，runner 用 UTF-8 抓会
+    # UnicodeDecodeError → 整个技能判错（即使 -r 报告已写成功）。强制子进程 UTF-8 输出。
+    env = {**os.environ, "PYTHONIOENCODING": "utf-8"}
     try:
         p = subprocess.run(cmd, capture_output=True, text=True,
                            encoding="utf-8", errors="replace",
-                           timeout=TIMEOUT, cwd=cwd or SKILLS_DIR)
+                           timeout=TIMEOUT, cwd=cwd or SKILLS_DIR, env=env)
         return p.returncode == 0, (p.stdout or ""), (p.stderr or "")
     except subprocess.TimeoutExpired:
         return False, "", "执行超时(%ss)" % TIMEOUT

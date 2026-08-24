@@ -38,8 +38,12 @@ def get_meta(pid):
     mp = meta_path(pid)
     if not os.path.exists(mp):
         return None
-    with open(mp, encoding="utf-8") as f:
-        return json.load(f)
+    try:
+        with open(mp, encoding="utf-8") as f:
+            return json.load(f)
+    except (json.JSONDecodeError, UnicodeDecodeError, ValueError):
+        # 生成过程中 meta.json 可能被瞬时清空/半写，读不到就按无元数据处理，避免 500
+        return None
 
 
 def set_meta(pid, **kw):
