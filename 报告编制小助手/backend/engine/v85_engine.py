@@ -148,8 +148,16 @@ def parse_horizontal_rows(rows):
     特性（修复 2026-08-19）：
       1. 智能定位 QZ 列（'曲线中点'）→ ZH/HY/QZ/YH/HZ = qz-2..qz+2；
          无关键词时回退旧约定 13~17（兼容老表）
-      2. 数据行判据：交点号为 JD\d+（或 JDxx）且第5列（半径）为数字，
+      2. 数据行判据：交点号为 JD+数字（或 JDxx）且第5列（半径）为数字，
          天然跳过标题/表头/列编号行/直线段行
+        （2026-09-01 修）交点号允许 **星号前缀**（`*JD3`）：设计文件用 `*`
+        标记非标准交点，其中既含**回头曲线**（本项目 5 处，左215°/R=30m，
+        正是技术指标表"回头曲线最小半径30m/5处"），也含复曲线/卵形的
+        附属交点（JD1a/JD30b…）。原正则「^JD 可选D 数字」不接受 `*` → 24 条曲线
+        被整体跳过，导致：①第5章回头曲线统计为 0 处（与第3/10/11章"5处"
+        矛盾）②R=30 的最小半径曲线未进入运行速度分析与表5.1-6 半径核查
+        （安全隐患级漏检）。jd 保留原始 `*JDx` 字样（下游 ch5_route_eval.py:1053
+        渲染时已 `.replace('*','')`）；jd_map 亦须同步放宽，否则附加字段取不到
       3. HZ 缺失 fallback：先取曲线长(第9列) → 再 R×α+Ls1+Ls2 → 再下一条曲线 ZH
     返回: [{jd, R, ls1, ls2, zh, hy, qz, yh, hz, L}, ...] 按 zh 排序
     """
@@ -169,7 +177,7 @@ def parse_horizontal_rows(rows):
         if len(r) < 18:
             continue
         jd = _cell(r, 0)
-        if not re.match(r"^JD?\d+", jd, re.I):
+        if not re.match(r"^\*?JD?\d+", jd, re.I):
             continue  # 非交点行（表头/列编号/直线段/说明行）
         try:
             R = float(_cell(r, R_i))
@@ -225,7 +233,7 @@ def parse_horizontal_rows(rows):
         if len(r) < 18:
             continue
         jd = _cell(r, 0)
-        if re.match(r"^JD?\d+", jd, re.I):
+        if re.match(r"^\*?JD?\d+", jd, re.I):
             jd_map[jd] = r
     for c in curves:
         r = jd_map.get(c["jd"])
@@ -233,7 +241,15 @@ def parse_horizontal_rows(rows):
             c["jd_sta"] = _cell(r, 3)
             c["angle"] = _cell(r, 4)
             c["Lc"] = _cell(r, Lc_i)
-            c["straight_len"] = _cell(r, 17)
+            # 曲线间直线长 = 第 19 列（0-based 18）。
+            # 注（2026-09-02 修）：原为 _cell(r, 17)，那是**第 18 列 HZ**，取到的是
+            # 'K16+076.255' 这类桩号字符串，下游 to_num() 转不出数字 → straight_len
+            # 恒为 None → 直线长度永远退回「ZH − 前HZ」计算值。后果：①第5章最大直线
+            # 长度算成 376.7m（JD68→JD69），而 golden 口径是 275.5m（JD80→JD81）；
+            # ②源表自身数据异常处（JD69/JD71/JD78，桩号有系统性偏差）算出负直线长
+            # −81.137m。设计单位给的「曲线间直线长」列才是权威值，且 118/123 段与
+            # 计算值一致，故修正列号、启用源表值（见 ch5 的 L_design 取值逻辑）。
+            c["straight_len"] = _cell(r, 18)
         else:
             c.setdefault("jd_sta", "")
             c.setdefault("angle", "")

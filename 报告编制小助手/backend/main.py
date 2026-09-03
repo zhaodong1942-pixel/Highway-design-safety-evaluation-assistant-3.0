@@ -56,6 +56,26 @@ def health():
     return {"status": "ok", "service": "公路项目安全性评价报告编制小助手"}
 
 
+# ---------------- 后端工具函数 ----------------
+
+def _resolve_template_path(pid):
+    """解析实际生成用的模板路径。
+
+    逻辑（用户上传优先）：用户上传了模板则用上传模板；仅当「无上传模板」时，
+    才回退到系统内置 DEFAULT_TEMPLATE（02通用模板 源文件）。
+    系统内置默认模板由 config.DEFAULT_TEMPLATE 指向 02通用模板 下的最新通用模版，
+    确保其本身始终为最新版即可（无需上传即可享受最新内置模板）。
+    """
+    up_tpl = storage.list_uploads(pid, "template")
+    if up_tpl:
+        path = list(up_tpl.values())[0]["path"]
+    else:
+        from config import DEFAULT_TEMPLATE
+        path = DEFAULT_TEMPLATE if os.path.exists(DEFAULT_TEMPLATE) else None
+    print("[模板解析] 实际选用模板(上传优先): %s" % (path or "无"))
+    return path
+
+
 # ---------------- 项目会话 ----------------
 @app.post("/api/project")
 def create_project():
@@ -176,6 +196,12 @@ def generate(pid: str = Form(...), form_json: str = Form("{}")):
         form = json.loads(form_json)
     except json.JSONDecodeError:
         return JSONResponse({"error": "表单数据格式错误"}, status_code=400)
+    # 空表单不覆盖已存表单（2026-09-02 修）：脚本/curl 只传 pid 调用时 form_json 取默认
+    # "{}"，若不拦，下面 set_meta(..., form={}) 会把用户在网页端填的表单**静默清空**，
+    # 输出文件名与封面字段随即回退到解析出的 project_name
+    # （本项目即 G000PTXZZZZ公路改扩建工程，用户填的是「贵州某国道改扩建项目」）。
+    if not form:
+        form = meta.get("form") or {}
 
     root = storage.project_root(pid)
     md_dir = os.path.join(root, "md")
@@ -226,14 +252,7 @@ def generate(pid: str = Form(...), form_json: str = Form("{}")):
         progress("生成 Word 文档（模板基底）…", 0.95)
         docx_path = os.path.join(out_dir, "%s_安全性评价报告.docx" % project_name)
         md_files = [os.path.join(md_dir, c["file"]) for c in ch_results]
-        tpl = None
-        up_tpl = storage.list_uploads(pid, "template")
-        if up_tpl:
-            tpl = list(up_tpl.values())[0]["path"]
-        else:
-            from config import DEFAULT_TEMPLATE
-            if os.path.exists(DEFAULT_TEMPLATE):
-                tpl = DEFAULT_TEMPLATE
+        tpl = _resolve_template_path(pid)
         used_template = False
         if tpl and all(os.path.exists(f) for f in md_files):
             # 填空法优先（template_fill_docx：保留模板骨架，仅填充红色标记位置，
@@ -312,6 +331,10 @@ def generate_chapters(pid: str = Form(...), form_json: str = Form("{}"),
         form = json.loads(form_json)
     except json.JSONDecodeError:
         return JSONResponse({"error": "表单数据格式错误"}, status_code=400)
+    # 空表单不覆盖已存表单（2026-09-02 修，同 /api/generate）：curl 只传 pid 时
+    # form_json 默认 "{}"，会把用户填的表单静默清空、文件名回退到解析 project_name。
+    if not form:
+        form = meta.get("form") or {}
     if not storage.list_uploads(pid, "data"):
         return JSONResponse({"error": "未上传基础资料，无法生成分章"}, status_code=400)
 
@@ -393,14 +416,7 @@ def assemble_docx(pid: str = Form(...)):
                              stage=form.get("eval_stage", ""))
         # 3. DOCX：模板基底优先（用户上传模板 > 默认模板），失败回退从零构建
         docx_path = os.path.join(out_dir, "%s_安全性评价报告.docx" % project_name)
-        tpl = None
-        up_tpl = storage.list_uploads(pid, "template")
-        if up_tpl:
-            tpl = list(up_tpl.values())[0]["path"]
-        else:
-            from config import DEFAULT_TEMPLATE
-            if os.path.exists(DEFAULT_TEMPLATE):
-                tpl = DEFAULT_TEMPLATE
+        tpl = _resolve_template_path(pid)
         used_template = False
         if tpl and all(os.path.exists(f) for f in md_files):
             try:

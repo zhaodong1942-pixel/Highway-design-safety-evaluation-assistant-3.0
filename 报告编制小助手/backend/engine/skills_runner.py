@@ -63,7 +63,10 @@ def _fmt_stake(v):
         m = float(s)
     except ValueError:
         return s
-    return "K%d+%.3f" % (int(m // 1000), m - int(m // 1000) * 1000)
+    # 注意缩进：return 必须与 try/except 同级（在 except 块内则正常路径隐式返回
+    # None，会使第5章 ZH/HY/QZ/YH/HZ 全部变成 null、直线长度全段落空——
+    # 2026-09-02 改桩号补零时曾踩此坑，勿再犯）
+    return "K%d+%07.3f" % (int(m // 1000), m - int(m // 1000) * 1000)
 
 
 def _num(v, nd=1):
@@ -266,6 +269,31 @@ def _ch5_transition(data, form):
         or re.search(r"紧急停车带\s*(\d+)\s*处", al)
     if m_eb:
         out["emergency_bay"] = {"count": int(m_eb.group(1))}
+    # 紧急停车带尺寸：S9-1 第九篇（挡墙）说明
+    # 「紧急停车带共有32处，平均每公里设置1.17个，平均间距为852米。
+    #   紧急停车带尺寸为宽3.5米，有效长度30米，两端过渡段长20米，全长70米。」
+    # （2026-09-02 加：此前只取 count，尺寸留空 → 模板 3 个「？m」填不上）
+    rt = _doc_text(data, "retaining") or ""
+    for src in (rt, ov, al):
+        if not src:
+            continue
+        m_sz = re.search(r"紧急停车带尺寸为\s*宽\s*([\d.]+)\s*[米m][，,]\s*有效长度\s*([\d.]+)\s*[米m]"
+                         r"[，,]\s*两端过渡段长\s*([\d.]+)\s*[米m]", src)
+        if m_sz:
+            out["emergency_bay"].setdefault("count", None)
+            out["emergency_bay"].update({
+                "width": float(m_sz.group(1)),
+                "eff_len": float(m_sz.group(2)),
+                "trans_len": float(m_sz.group(3)),
+            })
+        m_tl = re.search(r"紧急停车带[^。]{0,60}?全长\s*([\d.]+)\s*[米m]", src)
+        if m_tl and "width" in out["emergency_bay"]:
+            out["emergency_bay"]["total_len"] = float(m_tl.group(1))
+        m_sp = re.search(r"平均间距为\s*([\d.]+)\s*[米m]", src)
+        if m_sp and "width" in out["emergency_bay"]:
+            out["emergency_bay"]["spacing"] = float(m_sp.group(1))
+        if "width" in out["emergency_bay"]:
+            break
     # 隧道长度：路线说明"1-355mBMP隧道" / 隧道说明"长355m"
     m_tun = (re.search(r"(\d+)\s*m\s*(?:BMP)?隧道", al)
              or re.search(r"隧道.{0,20}?长\s*(\d+)\s*m", tu)
@@ -314,12 +342,19 @@ def run_ch5(data, form, v85_result, work_dir):
 def _parse_ch5_rc_table(ch5_md):
     """解析 ch5 表5.1-6 平曲线半径核查表：返回不满足要求且非回头曲线的行。
 
-    表头：| 序号 | 方向 | 圆曲线起点ZY(HY) | 圆曲线终点YZ(YH) | 设计半径R（m） | 运行速度V85（km/h） | 横向力系数μ | 设计超高i（%） | 计算半径（m） | 核查结论 |
+    表头（2026-08-31 起对齐通用模板 8 列）：
+    | 序号 | 圆曲线起点ZY(HY) | 圆曲线终点YZ(YH) | 设计半径（m） | V85（km/h） | 横向力系数μ | 设计超高i | 计算半径（m） |
+
+    模板无「方向」「核查结论」两列，故：
+      · 方向由表内「上行方向 / 下行方向」分组行给出，解析时跟踪当前分组；
+      · 满足与否按「计算半径（m）> 设计半径（m）」判定——计算半径即运行速度
+        条件下所需最小平曲线半径，大于设计半径即为不满足。
     回头曲线（R≤32）golden 判定口径中不参与运行速度核查，此处排除。
-    返回 [{direction, p0, p1, R, v85, r_need, jd}]，jd 由调用方按 HY 桩号映射补充。
+    返回 [{direction, p0, p1, R, v85, r_need}]。
     """
     rows = []
     in_tbl = False
+    direction = None
     for ln in ch5_md.split("\n"):
         s = ln.strip()
         if "表5.1-6" in s and "平曲线半径核查" in s:
@@ -332,24 +367,28 @@ def _parse_ch5_rc_table(ch5_md):
             if re.match(r"^#+ ", s) or "表5.1-7" in s or "经核查" in s and rows:
                 break
             continue
-        if "---" in s or "序号" in s or "方向" in s and "起点" in s:
-            continue
         cells = [c.strip() for c in s.strip("|").split("|")]
-        if len(cells) < 10:
+        # 方向分组行（首列"上行方向"/"下行方向"，其余列全空）
+        if len(cells) >= 2 and cells[0] in ("上行方向", "下行方向") \
+                and all(not c for c in cells[1:]):
+            direction = "上行" if cells[0] == "上行方向" else "下行"
             continue
-        if cells[1] not in ("上行", "下行"):
+        if "---" in s or "序号" in s:
             continue
-        if "不满足要求" not in cells[-1]:
+        if len(cells) < 8:
             continue
         try:
-            R = float(cells[4].replace("\\", "/").split("/")[0])
+            R = float(cells[3].replace("\\", "/").split("/")[0])
+            r_need = float(cells[7])
         except (ValueError, TypeError, IndexError):
             continue
         if R <= 40:  # 回头曲线（R=30/32）不参与
             continue
+        if r_need <= R:  # 计算半径 ≤ 设计半径 → 满足要求
+            continue
         rows.append({
-            "direction": cells[1], "p0": cells[2], "p1": cells[3],
-            "R": cells[4], "v85": cells[5], "r_need": cells[8],
+            "direction": direction or "", "p0": cells[1], "p1": cells[2],
+            "R": cells[3], "v85": cells[4], "r_need": cells[7],
         })
     return rows
 
@@ -522,12 +561,17 @@ def _v85_speed_analysis(v85_result):
         return "，".join(parts) if parts else "运行速度范围待确认"
 
     def _fmt_stake_m(m):
-        """米数桩号 → K 桩号（如 1486.609 → K1+486.609）"""
+        """米数桩号 → K 桩号（如 1486.609 → K1+486.609）
+
+        注（2026-09-02）：米数段必须 %07.3f 补零到 3 位整数（如 K0+000.000、
+        K7+084.640），否则会出现 K0+0.000 / K7+84.640 这种不合工程惯例的写法。
+        与 v85_engine.fmt_stake 保持一致。
+        """
         try:
             m = float(m)
         except (TypeError, ValueError):
             return ""
-        return "K%d+%.3f" % (int(m // 1000), m - int(m // 1000) * 1000)
+        return "K%d+%07.3f" % (int(m // 1000), m - int(m // 1000) * 1000)
 
     def _bad(d, name):
         small = sum(1 for x in d if x.get("typ") == "小")
@@ -1468,7 +1512,7 @@ def assemble_ch10(data, form, v85_result=None):
     ov_text = _doc_text(data, "overview")  # S1-1 总说明（气候）
 
     # ---- 复用第1~3章字段提取（表3-1/3-2 技术指标、交通量表8-4/8-5、气候） ----
-    from engine.overview_fields import extract_overview_fields
+    from engine.overview_fields import extract_overview_fields, _table_value
     ov = extract_overview_fields(data, form)
     tech = {x["item"]: x["value"] for x in (ov.get("tech_indicators") or [])}
     pred = (ov.get("traffic") or {}).get("prediction") or []
@@ -1481,7 +1525,11 @@ def assemble_ch10(data, form, v85_result=None):
             return ""
         parts = str(v).split("/")
         return parts[0].strip() if take == 0 else (parts[1].strip() if len(parts) > 1 else "")
-    curve_percent = tech.get("平曲线占路线总长") or ""
+    # 2026-09-01 修：表2.4-1 已收敛为 14 项，不含"平曲线占路线总长"，tech.get 恒空 →
+    # ch10 技能渲染成"平曲线占路线总长？%"。真值在 S2-1 路线篇技术指标表（al），
+    # 与 overview_fields.py:931 同源同法（al 是表格化文本，勿用正则扫原文）。
+    curve_percent = (tech.get("平曲线占路线总长")
+                     or _table_value(al, "平曲线占路线总长", "auto") or "")
     switchback_count = _split_slash(tech.get("回头曲线最小半径"), 1)
     switchback_min_r = _split_slash(tech.get("回头曲线最小半径"), 0)
     hcurve_min_r = _split_slash(tech.get("平曲线最小半径"), 0)

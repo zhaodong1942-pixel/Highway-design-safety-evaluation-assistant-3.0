@@ -63,7 +63,11 @@ def _name(data, form):
 
 
 def _fmt_stake(v):
-    """数字桩号（如 12528.5）→ K12+528.500；已有 K 前缀则原样返回"""
+    """数字桩号（如 12528.5）→ K12+528.500；已有 K 前缀则原样返回
+
+    注（2026-09-02）：米数段用 %07.3f 补零到 3 位整数（K0+025.500 而非
+    K0+25.500），与 v85_engine.fmt_stake / skills_runner._fmt_stake 保持一致。
+    """
     s = str(v).strip()
     if not s or s == "？":
         return "？"
@@ -75,7 +79,7 @@ def _fmt_stake(v):
         return s
     k = int(m // 1000)
     r = m - k * 1000
-    return "K%d+%.3f" % (k, r)
+    return "K%d+%07.3f" % (k, r)
 
 
 def _note(missing_keys):

@@ -598,8 +598,14 @@ def parse_xlsx(path, sheet=None):
             # 表头识别：任一行出现"序号"且含"中心桩号"或"桩号"列名即视为表头行
             for ci, v in enumerate(vals):
                 if v in ("序号", "中心桩号", "桩号", "位置", "交叉类型", "交叉形式",
-                         "连接方式", "被交叉路线", "被交道路", "与本项目建前后关系"):
+                         "连接方式", "与本项目建前后关系"):
                     headers[v] = ci
+                elif v.startswith("被交叉路线") or v.startswith("被交道路"):
+                    # 2026-09-02 修：实际表头为「被交叉路线\n(等级)」（列内换行，
+                    # 如 S6-2-1 工程数量表 K线 r3 第9列），精确判等恒不匹配 →
+                    # road 全空 → md 输出 52 个「？」并登记 53 条待补清单。
+                    # 此前误判为"设计文件缺数据"，实际数据完整（国道G655二级 等）。
+                    headers["被交叉路线"] = ci
                 elif v.startswith("岔道宽度"):
                     headers["岔道宽度"] = ci
                 elif v.startswith("交角") or v.startswith("交叉角度"):
