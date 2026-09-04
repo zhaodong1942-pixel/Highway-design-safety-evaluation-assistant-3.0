@@ -307,25 +307,25 @@ def eval_horizontal(cfg, curves_raw, v85_units_up=None, v85_units_down=None):
         res['switchback_gaps'] = gaps
 
     # ---- 1.7 S形/卵形衔接 ----
-    # S形候选口径（2026-09-04 栋哥确认整改）：统一用设计文件「曲线间直线长」列（L_design，
-    # 与表5.1-3 反向曲线间直线长度一览表完全同源），消除旧几何口径（ZH−HZ）造成的
-    # 5.1.2 反向51处 vs 5.1.4 S形46处 对不齐问题。闭合等式：
-    #   51(反向不足) − 6(回头/大转角转角≥130°衔接排除) = 45(纳入S形核查) = 36满足 + 9超推荐值
-    # （JD77~JD78 设计文件直线长≥80m → 不再是候选；JD70~JD71 几何嵌套但设计文件77.085m，
-    #   其 JD70 转角141°≥130° → 按回头衔接排除，口径与表5.1-3 保真一致）
+    # S形/卵形候选口径（2026-09-04 二次整改，栋哥确认）：**仅径相衔接（直线长度=0）**。
+    # 曲线间夹短直线（0<L<2Vd/6Vd）的情形已在 5.1.1.2 短直线节按设计要素评价，本节不再
+    # 重复评价。直线长统一用设计文件「曲线间直线长」列（L_design，与表5.1-2/5.1-3 同源）。
+    # 闭合等式（测试项目0904）：
+    #   反向 51(表5.1-3) = 27(夹短直线→5.1.1.2) + 24(径相衔接) − 1(回头衔接排除) = 23 入S形核查（均满足）
+    #   同向 41(表5.1-2) = 31(夹短直线→5.1.1.2) + 10(径相衔接) = 10 入卵形核查 = 6满足 + 4不满足
     _ld = {(s['jd_a'], s['jd_b']): s['L_design'] for s in straights} if straights else {}
     s_list, o_list = [], []
-    s_excl_ht = 0  # 回头/大转角衔接排除计数（供 5.1.2→5.1.4 口径衔接句）
+    s_excl_ht = 0  # 径相衔接中回头/大转角衔接排除计数（供 5.1.2→5.1.4 口径衔接句）
     for k in range(n - 1):
         a, b = curves[k], curves[k + 1]
-        L = (b['zh'] or 0) - (a['hz'] or 0)  # 几何直线长（卵形分支沿用既有口径）
-        # S形：反向衔接且直线<80m（按设计文件直线长 L_design）
+        L = (b['zh'] or 0) - (a['hz'] or 0)  # 几何直线长（卵形 A 参数计算沿用）
+        # S形：反向**径相衔接**（直线长度=0；0.5m 容差吸收设计文件取位误差）
         if a['dir'] != b['dir']:
             Ld = _ld.get((a['jd'], b['jd']))
             Ld = L if Ld is None else Ld  # 设计文件列优先，缺失回退几何值
             if Ld < -0.05:
                 continue  # 桩号嵌套（回头区域）且设计文件亦无直线长 → 跳过
-            if Ld < 80:
+            if Ld < 0.5:
                 A1 = math.sqrt(a['R'] * a['Ls2']) if a['Ls2'] > 0 else None
                 A2 = math.sqrt(b['R'] * b['Ls1']) if b['Ls1'] > 0 else None
                 R1, R2 = max(a['R'], b['R']), min(a['R'], b['R'])
@@ -348,22 +348,25 @@ def eval_horizontal(cfg, curves_raw, v85_units_up=None, v85_units_down=None):
                                'A1': round(A1, 1) if A1 else '-', 'A2': round(A2, 1) if A2 else '-',
                                'R1R2': round(RR, 2) if RR else '-', 'A1A2': round(AA, 2) if AA else '-',
                                'ok': okA and okR, 'okA': okA, 'okR': okR})
-        # 卵形：同向衔接且直线<240m
-        if a['dir'] == b['dir'] and L < 240:
-            R1, R2 = max(a['R'], b['R']), min(a['R'], b['R'])
-            r2r1 = R2 / R1 if R1 > 0 else None
-            A = None
-            if L < 1 and b['Ls1'] > 0:
-                A = math.sqrt(b['R'] * b['Ls1'])
-            elif L < 1 and a['Ls2'] > 0:
-                A = math.sqrt(a['R'] * a['Ls2'])
-            okR = r2r1 is not None and 0.2 <= r2r1 <= 0.8
-            okA = (A is None) or (R2 / 2 <= A <= R2)
-            # jdst_a/jdst_b 同上（表5.1-9「交点桩号」列；原该列错填了直线长度 L）
-            o_list.append({'a': a['jd'], 'b': b['jd'], 'Ra': a['R'], 'Rb': b['R'], 'L': round(L, 1),
-                           'jdst_a': a['jdst'], 'jdst_b': b['jdst'],
-                           'R2R1': round(r2r1, 2) if r2r1 else '-', 'A': round(A, 1) if A else '-',
-                           'R2half': round(R2 / 2, 1), 'ok': okR and okA})
+        # 卵形：同向**径相衔接**（直线长度=0，设计文件口径优先；夹短直线情形归 5.1.1.2）
+        if a['dir'] == b['dir']:
+            Ld2 = _ld.get((a['jd'], b['jd']))
+            Ld2 = L if Ld2 is None else Ld2
+            if -0.05 <= Ld2 < 0.5:
+                R1, R2 = max(a['R'], b['R']), min(a['R'], b['R'])
+                r2r1 = R2 / R1 if R1 > 0 else None
+                A = None
+                if L < 1 and b['Ls1'] > 0:
+                    A = math.sqrt(b['R'] * b['Ls1'])
+                elif L < 1 and a['Ls2'] > 0:
+                    A = math.sqrt(a['R'] * a['Ls2'])
+                okR = r2r1 is not None and 0.2 <= r2r1 <= 0.8
+                okA = (A is None) or (R2 / 2 <= A <= R2)
+                # jdst_a/jdst_b 同上（表5.1-9「交点桩号」列；原该列错填了直线长度 L）
+                o_list.append({'a': a['jd'], 'b': b['jd'], 'Ra': a['R'], 'Rb': b['R'], 'L': round(L, 1),
+                               'jdst_a': a['jdst'], 'jdst_b': b['jdst'],
+                               'R2R1': round(r2r1, 2) if r2r1 else '-', 'A': round(A, 1) if A else '-',
+                               'R2half': round(R2 / 2, 1), 'ok': okR and okA})
     res['s_ok'] = [x for x in s_list if x['ok']]
     res['s_bad'] = [x for x in s_list if not x['ok']]
     res['s_excl'] = {'ht': s_excl_ht}
@@ -1045,8 +1048,14 @@ def build_report(cfg, res):
     A("")
     same_short = h.get('same_short', [])
     rev_short = h.get('rev_short', [])
+    # 2026-09-04 二次整改衔接说明：本节评"夹短直线"，径相衔接（L=0）归 5.1.4 S形/卵形，
+    # 两节评价范围互补不重复（数量从各自列表动态统计，避免写死）。
+    _n_same0 = len([x for x in same_short if x['L_design'] == 0])
+    _n_rev0 = len([x for x in rev_short if x['L_design'] == 0])
     A(f"经核查，本项目同向曲线间直线长度有{len(same_short)}处不满足{6 * Vd}m（6Vd）的要求，"
-      f"反向曲线间直线长度有{len(rev_short)}处不满足{2 * Vd}m（2Vd）的要求，分别见下表：")
+      f"反向曲线间直线长度有{len(rev_short)}处不满足{2 * Vd}m（2Vd）的要求，分别见下表。"
+      f"上述路段中，径相衔接（直线长度为0）的同向圆曲线{_n_same0}处、反向圆曲线{_n_rev0}处，"
+      f"已按卵形曲线、S形曲线组合在第5.1.4节曲线间直线长度部分单独进行要素核查。")
     A("")
     A("**表5.1-2 同向曲线间直线长度一览表**")
     A("")
@@ -1219,16 +1228,18 @@ def build_report(cfg, res):
     A("")
     A("两圆曲线半径之比不宜过大，以R1/R2≤2为宜（R1为大圆曲线半径，R2为小圆曲线半径）。")
     A("")
-    # 2026-09-04 整改：正文不再取 s_ok 当总数（曾致 9 处不满足段被吞）——
-    # 总数=满足+不满足，动态分述；与 5.1.2 反向短直线口径完全同源（均为设计文件直线长），
-    # 衔接等式：反向不足 N_rev 处 − 回头/大转角衔接排除 s_excl 处 = 纳入S形核查 s_all 处。
+    # 2026-09-04 二次整改：评价范围剔除"曲线间夹短直线"（已在 5.1.1.2 评价，避免重复），
+    # 本节仅对**径相衔接**（直线长度=0）的反向曲线按S形要素核查。
+    # 衔接等式：反向不足 N_rev(表5.1-3) = 夹短直线(0<L<2Vd，归5.1.1.2) + 径相衔接 − 回头衔接排除 = s_all。
     s_ok, s_bad = h.get('s_ok', []), h.get('s_bad', [])
     s_all = s_ok + s_bad
     _excl = (h.get('s_excl') or {}).get('ht', 0)
     _n_rev = len(h.get('rev_short', []))
+    _n_inline = _n_rev - len(s_all) - _excl  # 夹短直线（0<L<2Vd）处数，归 5.1.1.2 评价
     _lead = (f"经核查，本项目全线反向曲线间直线长度不足（＜{2 * Vd}m）的路段共{_n_rev}处（见表5.1-3），"
-             f"扣除回头曲线（转角≥130°）衔接等不宜按S形组合核查的段落{_excl}处后，"
-             f"纳入S形曲线要素核查的共{len(s_all)}处")
+             f"其中{_n_inline}处为曲线间夹短直线情形，已在第5.1.1.2节短直线部分按设计要素进行评价，本节不再重复；"
+             f"其余径相衔接（直线长度为0）的反向圆曲线共{_n_rev - _n_inline}处，"
+             f"扣除回头曲线（转角≥130°）衔接{_excl}处后，纳入S形曲线要素核查的共{len(s_all)}处")
     if s_bad:
         _jd_desc = "、".join(f"{x['a']}～{x['b']}（R1/R2={x['R1R2']}）" for x in s_bad)
         A(f"{_lead}，其中{len(s_ok)}处满足规范要求；{len(s_bad)}处两圆曲线半径之比R1/R2超出规范推荐值范围（≤2）"
@@ -1268,8 +1279,13 @@ def build_report(cfg, res):
     A("两圆曲线半径之比以R2/R1=0.2～0.8为宜。")
     A("")
     o_ok, o_bad = h.get('o_ok', []), h.get('o_bad', [])
-    A(f"经核查，本项目全线共存在{len(o_ok) + len(o_bad)}处同向曲线间直线长度不足（＜{6 * Vd}m）的路段，"
-      f"经按卵形曲线要素核查，其中{len(o_ok)}处满足规范要求，{len(o_bad)}处不满足规范要求，"
+    # 2026-09-04 二次整改：口径与S形一致——夹短直线（0<L<6Vd）已在 5.1.1.2 评价，
+    # 本节仅对径相衔接（直线长度=0）的同向圆曲线按卵形要素核查。
+    _n_same = len(h.get('same_short', []))
+    A(f"经核查，本项目全线同向曲线间直线长度不足（＜{6 * Vd}m）的路段共{_n_same}处（见表5.1-2），"
+      f"其中{_n_same - len(o_ok) - len(o_bad)}处为曲线间夹短直线情形，已在第5.1.1.2节短直线部分按设计要素进行评价，本节不再重复；"
+      f"其余径相衔接（直线长度为0）的同向圆曲线共{len(o_ok) + len(o_bad)}处，经按卵形曲线要素核查，"
+      f"其中{len(o_ok)}处满足规范要求，{len(o_bad)}处不满足规范要求，"
       f"主要为小半径曲线与相邻大半径曲线衔接时半径比R2/R1超出0.2～0.8范围，或回旋线参数A超出R2/2～R2范围。"
       f"针对不满足规范要求段落，建议尽量调整优化线形，以满足规范推荐值要求；若受地形或特殊情况限制确实难以优化时，"
       f"应加强速度管控策略，同时加强视线诱导设施设置，以保障夜间行车驾驶员的行车顺畅和安全。")
@@ -1824,16 +1840,20 @@ def build_report(cfg, res):
     if h.get('max_straight'):
         A(f"- 平面：全线最大直线长度{h['max_straight']['L']}m，无长直线；同向短直线{len(h.get('same_short', []))}处、反向短直线{len(h.get('rev_short', []))}处"
           f"（按山区改扩建规范可不作要求）；平曲线最小半径满足设计速度要求，按运行速度核查上{len([r for r in h.get('r_v85', {}).get('up', []) if not r['ok']])}处、"
-          f"下{len([r for r in h.get('r_v85', {}).get('down', []) if not r['ok']])}处不满足；S形衔接{len(h.get('s_bad', []))}处半径比超出规范推荐值、"
-          f"卵形衔接{len(h.get('o_bad', []))}处不满足，建议优化线形或加强速度管控。")
+          f"下{len([r for r in h.get('r_v85', {}).get('down', []) if not r['ok']])}处不满足；"
+          f"曲线径相衔接评价详见下条，建议优化线形或加强速度管控。")
         # 曲线衔接独立条目（2026-09-04 整改）：供 docx_gen _FILL_MAP_PARA 填模板
-        # 第5章小结「S型/卵型曲线」占位段（该段模板句式"均？"与新口径 45=36+9 冲突，
-        # 改走段落级整段替换）。注意：此处 idx 为小结第 2 段（导语0/平面1/曲线衔接2），
+        # 第5章小结「S型/卵型曲线」占位段（该段为红黑混排，改走段落级整段替换）。
+        # 注意：此处 idx 为小结第 2 段（导语0/平面1/曲线衔接2），
         # 增删小结条目须同步 _FILL_MAP_PARA 的 para_idx。
-        A(f"- 曲线衔接：全线纳入S形曲线要素核查{len(h.get('s_ok', [])) + len(h.get('s_bad', []))}处，"
-          f"其中{len(h.get('s_ok', []))}处满足规范要求、{len(h.get('s_bad', []))}处半径比R1/R2超出规范推荐值；"
-          f"卵形曲线组合{len(h.get('o_ok', [])) + len(h.get('o_bad', []))}处，其中{len(h.get('o_ok', []))}处满足规范要求、"
-          f"{len(h.get('o_bad', []))}处不满足，建议有条件时优化线形或加强速度管控。")
+        # 2026-09-04 二次整改：S形/卵形仅径相衔接（夹短直线归 5.1.1.2）；S形不满足数条件化。
+        _s_all = len(h.get('s_ok', [])) + len(h.get('s_bad', []))
+        _s_part = (f"其中{len(h.get('s_ok', []))}处满足规范要求、{len(h.get('s_bad', []))}处半径比R1/R2超出规范推荐值"
+                   if h.get('s_bad') else "经核查均满足规范要求")
+        A(f"- 曲线衔接：全线径相衔接（直线长度为0）的反向圆曲线纳入S形曲线要素核查{_s_all}处，{_s_part}；"
+          f"径相衔接的同向圆曲线按卵形曲线核查{len(h.get('o_ok', [])) + len(h.get('o_bad', []))}处，"
+          f"其中{len(h.get('o_ok', []))}处满足规范要求、{len(h.get('o_bad', []))}处不满足，"
+          f"曲线间夹短直线情形已在第5.1.1.2节评价；建议有条件时优化线形或加强速度管控。")
     if sm_stop:
         A(f"- 视距：小型车停车视距不足上行{sm_stop.get('bad_up', 0)}处、下行{sm_stop.get('bad_down', 0)}处；"
           f"大型车停车视距不足上行{bg_stop.get('bad_up', 0)}处、下行{bg_stop.get('bad_down', 0)}处；"

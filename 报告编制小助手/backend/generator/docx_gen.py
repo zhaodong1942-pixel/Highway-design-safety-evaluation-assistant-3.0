@@ -2750,7 +2750,9 @@ def _extract_md_facts(md_files, road_class=""):
             m_sy = re.search(r"全线共存在(\d+)处反向曲线间直线长度不足", ch5 or "")
             if m_sy:
                 facts["s_curve"] = int(m_sy.group(1))
-    m_ov = re.search(r"全线共存在(\d+)处同向曲线间直线长度不足", ch5 or "")
+    # 卵形总数（2026-09-04 二次整改后新句式：径相衔接（直线长度为0）的同向圆曲线共N处）
+    m_ov = (re.search(r"全线共存在(\d+)处同向曲线间直线长度不足", ch5 or "")
+            or re.search(r"径相衔接（直线长度为0）的同向圆曲线共(\d+)处", ch5 or ""))
     if m_ov:
         facts["o_curve"] = int(m_ov.group(1))
     m_ovb = re.search(r"其中(\d+)处满足规范要求，(\d+)处不满足规范要求", ch5 or "")
