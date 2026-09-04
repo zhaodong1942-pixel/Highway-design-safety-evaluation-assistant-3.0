@@ -1305,6 +1305,20 @@ _FILL_MAP_PARA = [
     #   md 节内增删段落须同步核对。
     ("路线", "缓和曲线长度核查情况", "缓和曲线", 2, True),
     ("路线", "S形曲线核查情况", "（一）S形曲线", 3, True),
+    # ---- S型/卵型小结占位段（第5章小结 + 第11章路线节，2026-09-04 整改）----
+    # 模板两处「本项目全线存在？处S型曲线，均？；全线存在？处卵型曲线，其中有？处？」
+    # 是红字示例句（无"请"/【】，原不在 _fill_red_paras 判定范围），走 INLINE_PATTERNS
+    # 逐"？"填充。其"均"字是模板固定文字，与 2026-09-04 新口径（S形 45=36满足+9超推荐值）
+    # 语义冲突——"均满足规范要求"不再成立，且 md 句式变化后 facts["s_curve"] 提取失配，
+    # 两段渲染成「存在？处S型曲线」（宁缺勿错兜底）。
+    # → 建段落级整段替换：填 md 侧"曲线衔接"独立句（口径完整）。⚠ 两条必须排在上方
+    #   「S形曲线核查情况」条目之后：第5章 5.1.4 提示段 hint 同时含"S形曲线核查情况"与
+    #   "S型曲线"，按列表序先命中前者；本章小结/第11章两段 hint 只含"S型曲线"。
+    # md 侧 para_idx（增删小结/结论条目须同步核对）：
+    #   第5章 本章小结：idx0 导语 / idx1 平面 / idx2 曲线衔接（本次新增）/ idx3 视距…
+    #   第11章 路线：idx0 无长直线 / idx1 平曲线半径 / idx2 缓和曲线 / idx3 S形+卵形
+    ("路线", "S型曲线", "本章小结", 2, True),
+    ("评价结论与建议", "S型曲线", "路线", 3, True),
     # ---- 4.4 本章小结（含"下行方向小型车"字样，须先于 4.2 匹配）----
     ("运行速度协调性评价", "根据运行速度预测结果", "本章小结", 0),
     ("运行速度协调性评价", "上行/下行方向存在", "本章小结", 1),
@@ -1343,7 +1357,9 @@ def _md_para(ch, sec_title, para_idx):
         if t == sec_title:
             content = c or ""
             break
-    paras = [x.strip() for x in content.split("\n") if x.strip()]
+    # 去掉 md bullet 前缀（"- "/"• "）——docx 正文段不应带 markdown 列表符
+    # （2026-09-04：第5章小结"曲线衔接"条目为 bullet 行，经 _FILL_MAP_PARA 整段替换时须剥离）
+    paras = [re.sub(r"^[-•]\s+", "", x.strip()) for x in content.split("\n") if x.strip()]
     return paras[para_idx] if 0 <= para_idx < len(paras) else None
 
 
@@ -1367,10 +1383,19 @@ def _fill_red_paras(body, chapters):
             continue
         # 提示型红字段判定：①含"请" ②【】包裹 ③含"评价文字可参考/总结文字可参考"
         # ③为第4章 4.2/4.3 提示段在模板未加【】时仍可识别（全模板仅该章 5 条命中，无误伤）
+        # ④"S型曲线"（2026-09-04）：第5章小结/第11章路线节的红黑混排示例句
+        #   「本项目全线存在？处S型曲线，均？…」——红字仅"？"占位 run，"S型曲线"在黑字里，
+        #   须用整段文本判定；配合 _FILL_MAP_PARA 两条整段替换。
+        #   第5章 5.1.4 提示段虽也含"S型曲线"，但先被"S形曲线核查情况"条目命中截胡。
         if ("请" not in red and not red.startswith("【")
-                and "评价文字可参考" not in red and "总结文字可参考" not in red):
+                and "评价文字可参考" not in red and "总结文字可参考" not in red
+                and "S型曲线" not in red and "S型曲线" not in txt):
             continue
         hint = re.sub(r"[【】]", "", red)
+        # ④ 的 hint 补全：红黑混排段的红字文本只有"？"占位，hint_kw（"S型曲线"）在黑字里，
+        # 映射匹配须基于整段文本（2026-09-04）
+        if "S型曲线" in txt:
+            hint = hint + txt
         hit = None
         mapped = False
         ch_title = cur_ch["title"] or ""
@@ -2708,9 +2733,23 @@ def _extract_md_facts(md_files, road_class=""):
     # 注：S形 32 ≠ 表5.1-3 的 41（反向曲线间直线长度不满足 2Vd 的行数）——
     # 技能层按 golden 口径排除了转角≥130° 的回头/大转角衔接（ch5_route_eval.py:306-308），
     # 32 是"纳入S形组合统计"的处数，**不是 bug**，勿对齐成 41。
-    m_sy = re.search(r"全线共存在(\d+)处反向曲线间直线长度不足", ch5 or "")
-    if m_sy:
-        facts["s_curve"] = int(m_sy.group(1))
+    # 2026-09-04 整改：ch5 md 句式已改为「纳入S形曲线要素核查的共N处，其中M处满足
+    # 规范要求；K处两圆曲线半径之比R1/R2超出规范推荐值范围…」（分述口径）。
+    # 模板句「存在？处S型曲线，均？」的"均"字在 K>0 时语义不成立 → 宁缺勿错：
+    #   K>0 时**不设** facts["s_curve"]（_set 走"？"兜底，由 _FILL_MAP_PARA 整段替换出正确口径）；
+    #   K=0（均满足）或旧句式时正常设 s_curve，_set 渲染「存在N处S型曲线，均满足规范要求」。
+    m_sy2 = re.search(r"纳入S形曲线要素核查的共(\d+)处，其中(\d+)处满足规范要求；(\d+)处", ch5 or "")
+    if m_sy2:
+        facts["s_curve_ok"] = int(m_sy2.group(2))
+        facts["s_curve_bad"] = int(m_sy2.group(3))
+    else:
+        m_sy0 = re.search(r"纳入S形曲线要素核查的共(\d+)处，经按S形曲线要素核查", ch5 or "")
+        if m_sy0:
+            facts["s_curve"] = int(m_sy0.group(1))
+        else:
+            m_sy = re.search(r"全线共存在(\d+)处反向曲线间直线长度不足", ch5 or "")
+            if m_sy:
+                facts["s_curve"] = int(m_sy.group(1))
     m_ov = re.search(r"全线共存在(\d+)处同向曲线间直线长度不足", ch5 or "")
     if m_ov:
         facts["o_curve"] = int(m_ov.group(1))

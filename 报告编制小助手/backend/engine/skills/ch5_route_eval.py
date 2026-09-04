@@ -307,30 +307,47 @@ def eval_horizontal(cfg, curves_raw, v85_units_up=None, v85_units_down=None):
         res['switchback_gaps'] = gaps
 
     # ---- 1.7 S形/卵形衔接 ----
+    # S形候选口径（2026-09-04 栋哥确认整改）：统一用设计文件「曲线间直线长」列（L_design，
+    # 与表5.1-3 反向曲线间直线长度一览表完全同源），消除旧几何口径（ZH−HZ）造成的
+    # 5.1.2 反向51处 vs 5.1.4 S形46处 对不齐问题。闭合等式：
+    #   51(反向不足) − 6(回头/大转角转角≥130°衔接排除) = 45(纳入S形核查) = 36满足 + 9超推荐值
+    # （JD77~JD78 设计文件直线长≥80m → 不再是候选；JD70~JD71 几何嵌套但设计文件77.085m，
+    #   其 JD70 转角141°≥130° → 按回头衔接排除，口径与表5.1-3 保真一致）
+    _ld = {(s['jd_a'], s['jd_b']): s['L_design'] for s in straights} if straights else {}
     s_list, o_list = [], []
+    s_excl_ht = 0  # 回头/大转角衔接排除计数（供 5.1.2→5.1.4 口径衔接句）
     for k in range(n - 1):
         a, b = curves[k], curves[k + 1]
-        L = (b['zh'] or 0) - (a['hz'] or 0)
-        if L < -0.5:
-            continue  # 明显负值（桩号嵌套/回头区域）跳过；微小负值视为直接衔接
-        # S形：反向衔接且直线<80m
-        if a['dir'] != b['dir'] and L < 80:
-            A1 = math.sqrt(a['R'] * a['Ls2']) if a['Ls2'] > 0 else None
-            A2 = math.sqrt(b['R'] * b['Ls1']) if b['Ls1'] > 0 else None
-            R1, R2 = max(a['R'], b['R']), min(a['R'], b['R'])
-            RR = R1 / R2 if R2 > 0 else None
-            AA = (max(A1, A2) / min(A1, A2)) if (A1 and A2 and min(A1, A2) > 0) else None
-            is_ht = (a['deg'] or 0) >= 130 or (b['deg'] or 0) >= 130
-            if is_ht:
-                continue  # 回头/大转角曲线衔接不纳入S形组合统计（golden口径：转角≥130°排除）
-            ok = (AA is None or AA < 2.0) and (RR is not None and RR <= 2.0)
-            # jdst_a/jdst_b = 两交点的交点桩号（2026-09-02 栋哥要求补：表5.1-8「交点桩号」
-            # 列须填 JD5、JD6 各自对应的桩号，而不是交点编号 JD5～JD6）
-            s_list.append({'a': a['jd'], 'b': b['jd'], 'Ra': a['R'], 'Rb': b['R'], 'L': round(L, 1),
-                           'jdst_a': a['jdst'], 'jdst_b': b['jdst'],
-                           'A1': round(A1, 1) if A1 else '-', 'A2': round(A2, 1) if A2 else '-',
-                           'R1R2': round(RR, 2) if RR else '-', 'A1A2': round(AA, 2) if AA else '-',
-                           'ok': ok})
+        L = (b['zh'] or 0) - (a['hz'] or 0)  # 几何直线长（卵形分支沿用既有口径）
+        # S形：反向衔接且直线<80m（按设计文件直线长 L_design）
+        if a['dir'] != b['dir']:
+            Ld = _ld.get((a['jd'], b['jd']))
+            Ld = L if Ld is None else Ld  # 设计文件列优先，缺失回退几何值
+            if Ld < -0.05:
+                continue  # 桩号嵌套（回头区域）且设计文件亦无直线长 → 跳过
+            if Ld < 80:
+                A1 = math.sqrt(a['R'] * a['Ls2']) if a['Ls2'] > 0 else None
+                A2 = math.sqrt(b['R'] * b['Ls1']) if b['Ls1'] > 0 else None
+                R1, R2 = max(a['R'], b['R']), min(a['R'], b['R'])
+                RR = R1 / R2 if R2 > 0 else None
+                AA = (max(A1, A2) / min(A1, A2)) if (A1 and A2 and min(A1, A2) > 0) else None
+                is_ht = (a['deg'] or 0) >= 130 or (b['deg'] or 0) >= 130
+                if is_ht:
+                    s_excl_ht += 1
+                    continue  # 回头/大转角曲线衔接不纳入S形组合统计（golden口径：转角≥130°排除）
+                # JTG D20-2017 9.2.4 第3款（2026-09-04 栋哥确认口径）：
+                #   A1/A2 之比应<2.0（强制"应"），且当 A2≤200 时应<1.5；
+                #   R1/R2≤2 为"宜"（推荐值）——超限定性为"超出规范推荐值"，非"不满足规范强制条文"。
+                a_lim = 1.5 if (A1 and A2 and min(A1, A2) <= 200) else 2.0
+                okA = (AA is None) or (AA < a_lim)
+                okR = (RR is not None) and (RR <= 2.0)
+                # jdst_a/jdst_b = 两交点的交点桩号（2026-09-02 栋哥要求补：表5.1-8「交点桩号」
+                # 列须填 JD5、JD6 各自对应的桩号，而不是交点编号 JD5～JD6）
+                s_list.append({'a': a['jd'], 'b': b['jd'], 'Ra': a['R'], 'Rb': b['R'], 'L': round(Ld, 1),
+                               'jdst_a': a['jdst'], 'jdst_b': b['jdst'],
+                               'A1': round(A1, 1) if A1 else '-', 'A2': round(A2, 1) if A2 else '-',
+                               'R1R2': round(RR, 2) if RR else '-', 'A1A2': round(AA, 2) if AA else '-',
+                               'ok': okA and okR, 'okA': okA, 'okR': okR})
         # 卵形：同向衔接且直线<240m
         if a['dir'] == b['dir'] and L < 240:
             R1, R2 = max(a['R'], b['R']), min(a['R'], b['R'])
@@ -349,8 +366,13 @@ def eval_horizontal(cfg, curves_raw, v85_units_up=None, v85_units_down=None):
                            'R2half': round(R2 / 2, 1), 'ok': okR and okA})
     res['s_ok'] = [x for x in s_list if x['ok']]
     res['s_bad'] = [x for x in s_list if not x['ok']]
+    res['s_excl'] = {'ht': s_excl_ht}
     res['o_ok'] = [x for x in o_list if x['ok']]
     res['o_bad'] = [x for x in o_list if not x['ok']]
+    if res['s_bad']:
+        bad_desc = "; ".join(f"{x['a']}～{x['b']}(R1/R2={x['R1R2']})" for x in res['s_bad'][:6])
+        res['warnings'].append(
+            f"有{len(res['s_bad'])}处S形曲线衔接超出规范推荐值（R1/R2＞2）：{bad_desc}")
     if res['o_bad']:
         res['warnings'].append(f"有{len(res['o_bad'])}处卵形曲线衔接不满足规范（半径比或回旋线参数超限）")
 
@@ -1190,19 +1212,34 @@ def build_report(cfg, res):
     A("")
     A("#### （一）S形曲线")
     A("")
-    A("两反向曲线径相衔接或插入的直线长度不足时，可用回旋线将两反向曲线连接组合为S形曲线。S形曲线应满足：")
+    # 定义句与构成条件逐字对齐 JTG D20-2017 第 9.2.4 条第 3 款（2026-09-04 栋哥核实）
+    A("两反向圆曲线径相衔接或插入的直线长度不足时，可用回旋线将两反向圆曲线连接组合为S形曲线。S形曲线应满足：")
     A("")
-    A("相邻回旋线参数宜相等，当采用不同参数时，A1/A2不应大于2.0；")
+    A("相邻回旋线参数宜相等；当采用不同的回旋线参数时，A1与A2之比应小于2.0，有条件时以小于1.5为宜；当A2≤200时，A1与A2之比应小于1.5；")
     A("")
     A("两圆曲线半径之比不宜过大，以R1/R2≤2为宜（R1为大圆曲线半径，R2为小圆曲线半径）。")
     A("")
-    A(f"经核查，本项目全线共存在{len(h.get('s_ok', []))}处反向曲线间直线长度不足（＜{2 * Vd}m）的路段，"
-      f"经按S形曲线要素核查（A1/A2＜2.0、R1/R2≤2），均满足规范要求。")
+    # 2026-09-04 整改：正文不再取 s_ok 当总数（曾致 9 处不满足段被吞）——
+    # 总数=满足+不满足，动态分述；与 5.1.2 反向短直线口径完全同源（均为设计文件直线长），
+    # 衔接等式：反向不足 N_rev 处 − 回头/大转角衔接排除 s_excl 处 = 纳入S形核查 s_all 处。
+    s_ok, s_bad = h.get('s_ok', []), h.get('s_bad', [])
+    s_all = s_ok + s_bad
+    _excl = (h.get('s_excl') or {}).get('ht', 0)
+    _n_rev = len(h.get('rev_short', []))
+    _lead = (f"经核查，本项目全线反向曲线间直线长度不足（＜{2 * Vd}m）的路段共{_n_rev}处（见表5.1-3），"
+             f"扣除回头曲线（转角≥130°）衔接等不宜按S形组合核查的段落{_excl}处后，"
+             f"纳入S形曲线要素核查的共{len(s_all)}处")
+    if s_bad:
+        _jd_desc = "、".join(f"{x['a']}～{x['b']}（R1/R2={x['R1R2']}）" for x in s_bad)
+        A(f"{_lead}，其中{len(s_ok)}处满足规范要求；{len(s_bad)}处两圆曲线半径之比R1/R2超出规范推荐值范围（≤2）"
+          f"：{_jd_desc}。针对上述段落，建议有条件时调整优化线形，以满足规范推荐值要求；"
+          f"若受地形或改扩建条件限制确实难以优化时，应加强速度管控策略，同时加强视线诱导设施设置，保障行车安全。")
+    else:
+        A(f"{_lead}，经按S形曲线要素核查（A1/A2之比小于2.0、R1/R2≤2），均满足规范要求。")
     A("")
-    # 表5.1-8 S形曲线段落一览表（代表性路段，前5组）
-    s_ok = h.get('s_ok', [])
-    if s_ok:
-        A("**表5.1-8 S形曲线段落一览表（代表性路段）**")
+    # 表5.1-8 S形曲线段落核查一览表（2026-09-04 全量化，与表5.1-9 卵形全量口径对齐）
+    if s_all:
+        A("**表5.1-8 S形曲线段落核查一览表**")
         A("")
         # 表头逐字对齐模板表（8列）：序号|交点序号|交点桩号|半径R|回旋线参数A|R1/R2|A1/A2|备注
         # 注（2026-09-02 修）：原 md 表头只有 7 列、第二列写作「交点/序号」且**漏了「交点桩号」列**，
@@ -1210,9 +1247,15 @@ def build_report(cfg, res):
         # JD5～JD6，后面各列整体前移一位。
         A("| 序号 | 交点序号 | 交点桩号 | 半径R | 回旋线参数A | R1/R2 | A1/A2 | 备注 |")
         A("| --- | --- | --- | --- | --- | --- | --- | --- |")
-        for i, s in enumerate(s_ok[:5], 1):
+        for i, s in enumerate(s_all, 1):
+            if s['ok']:
+                concl = "满足条件"
+            elif not s.get('okA', True):
+                concl = "不满足：A1/A2超限"
+            else:
+                concl = "超出推荐值：R1/R2＞2"
             A(f"| {i} | {s['a']}～{s['b']} | {s.get('jdst_a', '')}～{s.get('jdst_b', '')} "
-              f"| {s['Ra']}/{s['Rb']} | {s['A1']}/{s['A2']} | {s['R1R2']} | {s['A1A2']} | 满足条件 |")
+              f"| {s['Ra']}/{s['Rb']} | {s['A1']}/{s['A2']} | {s['R1R2']} | {s['A1A2']} | {concl} |")
         A("")
     A("")
 
@@ -1781,7 +1824,16 @@ def build_report(cfg, res):
     if h.get('max_straight'):
         A(f"- 平面：全线最大直线长度{h['max_straight']['L']}m，无长直线；同向短直线{len(h.get('same_short', []))}处、反向短直线{len(h.get('rev_short', []))}处"
           f"（按山区改扩建规范可不作要求）；平曲线最小半径满足设计速度要求，按运行速度核查上{len([r for r in h.get('r_v85', {}).get('up', []) if not r['ok']])}处、"
-          f"下{len([r for r in h.get('r_v85', {}).get('down', []) if not r['ok']])}处不满足；卵形衔接{len(h.get('o_bad', []))}处不满足，建议优化线形或加强速度管控。")
+          f"下{len([r for r in h.get('r_v85', {}).get('down', []) if not r['ok']])}处不满足；S形衔接{len(h.get('s_bad', []))}处半径比超出规范推荐值、"
+          f"卵形衔接{len(h.get('o_bad', []))}处不满足，建议优化线形或加强速度管控。")
+        # 曲线衔接独立条目（2026-09-04 整改）：供 docx_gen _FILL_MAP_PARA 填模板
+        # 第5章小结「S型/卵型曲线」占位段（该段模板句式"均？"与新口径 45=36+9 冲突，
+        # 改走段落级整段替换）。注意：此处 idx 为小结第 2 段（导语0/平面1/曲线衔接2），
+        # 增删小结条目须同步 _FILL_MAP_PARA 的 para_idx。
+        A(f"- 曲线衔接：全线纳入S形曲线要素核查{len(h.get('s_ok', [])) + len(h.get('s_bad', []))}处，"
+          f"其中{len(h.get('s_ok', []))}处满足规范要求、{len(h.get('s_bad', []))}处半径比R1/R2超出规范推荐值；"
+          f"卵形曲线组合{len(h.get('o_ok', [])) + len(h.get('o_bad', []))}处，其中{len(h.get('o_ok', []))}处满足规范要求、"
+          f"{len(h.get('o_bad', []))}处不满足，建议有条件时优化线形或加强速度管控。")
     if sm_stop:
         A(f"- 视距：小型车停车视距不足上行{sm_stop.get('bad_up', 0)}处、下行{sm_stop.get('bad_down', 0)}处；"
           f"大型车停车视距不足上行{bg_stop.get('bad_up', 0)}处、下行{bg_stop.get('bad_down', 0)}处；"
