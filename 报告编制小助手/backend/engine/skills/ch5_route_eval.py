@@ -264,15 +264,31 @@ def eval_horizontal(cfg, curves_raw, v85_units_up=None, v85_units_down=None):
                        'pct': round(n_ls / n * 100, 1) if n else 0}
 
     # ---- 1.4 小转角（<=7°） ----
+    # JTG D20-2017 第7.8.2条：转角≤7°时平曲线长度应大于500/转角值；
+    # 当地形条件及其他特殊情况限制时，可采用最小值70m。
+    # 2026-09-04 栋哥核查整改：①判据分档——主判据 Lc＞500/α，最小值70m 为地形受限
+    # 时的合规出口，备注列须区分（原 `Lc >= need or Lc >= 70` 无差别 or 不出分档）；
+    # ②Lc 数据源修正——原 ch5_input 的 Lc 错取直曲表 T2 切线长（见 v85_engine
+    # _locate_Lc_col），致 7 处小偏角全部误判不满足，修正后为平曲线总长。
     small = []
     for c in curves:
         if c['deg'] is not None and c['deg'] <= 7.0:
             need = 500 / c['deg'] if c['deg'] > 0 else 70
-            ok = c['Lc'] >= need or c['Lc'] >= 70
+            ok_main = c['Lc'] > need          # 主判据：应大于 500/转角值
+            ok_70 = c['Lc'] >= 70             # 合规出口：地形受限时最小值 70m
+            ok = ok_main or ok_70
+            if ok_main:
+                verdict = '满足'
+            elif ok_70:
+                verdict = '采用最小值70m'
+            else:
+                verdict = '不满足'
             small.append({'jd': c['jd'], 'jdst': c['jdst'], 'angle': c['angle'], 'R': c['R'],
-                          'Lc': c['Lc'], 'need': round(need, 1), 'ok': ok})
+                          'Lc': c['Lc'], 'need': round(need, 1), 'ok': ok,
+                          'ok_main': ok_main, 'verdict': verdict})
     res['small_angle'] = small
     res['small_angle_bad'] = [x for x in small if not x['ok']]
+    res['small_angle_min70'] = [x for x in small if x['ok'] and not x['ok_main']]
 
     # ---- 1.5 平曲线长度 ----
     if n:
@@ -378,6 +394,9 @@ def eval_horizontal(cfg, curves_raw, v85_units_up=None, v85_units_down=None):
             f"有{len(res['s_bad'])}处S形曲线衔接超出规范推荐值（R1/R2＞2）：{bad_desc}")
     if res['o_bad']:
         res['warnings'].append(f"有{len(res['o_bad'])}处卵形曲线衔接不满足规范（半径比或回旋线参数超限）")
+    if res['small_angle_bad']:
+        _sa = "、".join(x['jd'] for x in res['small_angle_bad'])
+        res['warnings'].append(f"有{len(res['small_angle_bad'])}处小偏角平曲线长度既不满足500/转角值也不满足最小值70m（{_sa}）")
 
     # ---- 1.8 平曲线半径（运行速度核查，全部曲线含回头曲线单独标注）----
     rv_check = {'up': [], 'down': []}
@@ -1322,14 +1341,36 @@ def build_report(cfg, res):
     A("")
     small = h.get('small_angle', [])
     if small:
-        A(f"经检查，本项目全线共存在{len(small)}处小偏角，经过计算，其平曲线长度与角度比值均满足规范要求，核查结果见下表：")
+        # 2026-09-04 栋哥核查整改：正文动态分述（原写死"均满足"，曾与表格 7 处全
+        # "不满足"自相矛盾——根因是 Lc 错取 T2 切线长，数据修正后按分档表述）。
+        # 模板提示段"…均？"的"均"字固定，故只要无连最小值 70m 都不满足的点，
+        # 结论统一落"满足规范要求"（含按地形受限采用最小值 70m 的合规出口）。
+        n_main = len([x for x in small if x.get('ok_main')])
+        n_70 = len(h.get('small_angle_min70', []))
+        n_bad = len(h.get('small_angle_bad', []))
+        if n_bad == 0 and n_70 == 0:
+            A(f"经检查，本项目全线共存在{len(small)}处小偏角，经过计算，其平曲线长度均大于500/转角值，满足规范要求，核查结果见下表：")
+        elif n_bad == 0:
+            _m70 = "、".join(f"{x['jd']}（平曲线长度{x['Lc']}m＜500/转角值={x['need']}m）" for x in h.get('small_angle_min70', []))
+            A(f"经检查，本项目全线共存在{len(small)}处小偏角，其中{n_main}处平曲线长度大于500/转角值；"
+              f"{n_70}处（{_m70}）受地形条件限制，平曲线长度不满足500/转角值，但不小于最小值70m，"
+              f"按规范可采用最小值70m，均满足规范要求，核查结果见下表：")
+        else:
+            _mbad = "、".join(f"{x['jd']}" for x in h.get('small_angle_bad', []))
+            A(f"经检查，本项目全线共存在{len(small)}处小偏角，其中{n_main}处平曲线长度大于500/转角值；"
+              f"{n_bad}处（{_mbad}）平曲线长度既不满足500/转角值要求，也不满足最小值70m，不满足规范要求，"
+              f"建议有条件时调整优化线形；其余各处满足规范要求，核查结果见下表：")
         A("")
         A("**表5.1-10 平曲线长度计算表（小转角）**")
         A("")
-        A("| 序号 | 交点编号 | 转角值 | 圆曲线半径（m） | 圆曲线长度（m） | 500/α（m） | 备注 |")
+        # 表头逐字照抄模板骨架 7 列（填空按列名映射，勿改列名文字）：
+        # 序号|交点桩号|转角值(°′″)|圆曲线半径(m)|圆曲线长度（m）|a/△|备注
+        # 「圆曲线长度」列按 7.8.2 评价口径填平曲线总长（直曲表"平曲线总长"列，
+        # 2026-09-04 修：原错取 T2 切线长）；「a/△」列模板/golden 均未使用，留空。
+        A("| 序号 | 交点桩号 | 转角值(°′″) | 圆曲线半径(m) | 圆曲线长度（m） | a/△ | 备注 |")
         A("| --- | --- | --- | --- | --- | --- | --- |")
         for i, sm in enumerate(small, 1):
-            A(f"| {i} | {sm['jd']} | {sm['angle']} | {sm['R']} | {sm['Lc']} | {sm['need']} | {'满足' if sm['ok'] else '不满足'} |")
+            A(f"| {i} | {sm['jd']} | {sm['angle']} | {sm['R']} | {sm['Lc']} |  | {sm.get('verdict', '满足' if sm['ok'] else '不满足')} |")
         A("")
     else:
         A("经检查，本项目全线无小偏角（转角≤7°）路段，无需进行平曲线长度加长核查。")

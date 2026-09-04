@@ -124,6 +124,23 @@ def _locate_qz_col(rows):
     return None
 
 
+def _locate_Lc_col(rows):
+    """在表头行中智能定位'平曲线总长'列索引（7.8.2 小转角/平曲线长度评价对象）。
+    ⚠ 2026-09-04 栋哥核查发现：旧约定 Lc_i=9 在本项目直曲表（0-based）
+    9=第二切线长T2、10=平曲线总长，导致全表 124 点 Lc 全部错取 T2——
+    表5.1-10 七处小偏角全部误判不满足、5.1.6 最短平曲线长度误为 28.5m
+    （golden 口径 70.2m）。改为按表头文本定位；找不到再回退 9（旧约定）。
+    """
+    for row in rows[:14]:
+        for j, cell in enumerate(row):
+            if cell is None:
+                continue
+            norm = _norm_cell(cell)
+            if "平曲线总长" in norm or ("平曲线长" in norm and "最小" not in norm):
+                return j
+    return 9
+
+
 def _locate_grade_cols(rows):
     """定位纵坡表'+/−'纵坡值列：返回 (plus_col, minus_col)；找不到返回 (7, 8) 旧约定"""
     plus = minus = None
@@ -167,7 +184,8 @@ def parse_horizontal_rows(rows):
                                         qz_col + 1, qz_col + 2)
     else:  # 旧约定回退：13~17（兼容既有项目）
         zh_i, hy_i, qz_i, yh_i, hz_i = 13, 14, 15, 16, 17
-    R_i, Ls1_i, Ls2_i, Lc_i = 5, 6, 7, 9
+    R_i, Ls1_i, Ls2_i = 5, 6, 7
+    Lc_i = _locate_Lc_col(rows)  # 平曲线总长列（2026-09-04 修：原写死9错取T2列，见 _locate_Lc_col）
 
     def _cell(r, i):
         return str(r[i]).strip() if i < len(r) and r[i] is not None else ""
@@ -193,7 +211,7 @@ def parse_horizontal_rows(rows):
         hz = parse_stake(_cell(r, hz_i))
         if hz is None:
             try:
-                Lc = float(_cell(r, Lc_i))  # 曲线长（含缓和曲线，直曲表第9列）
+                Lc = float(_cell(r, Lc_i))  # 平曲线总长（表头动态定位，见 _locate_Lc_col）
                 hz = zh + Lc
             except (TypeError, ValueError):
                 hz = None
