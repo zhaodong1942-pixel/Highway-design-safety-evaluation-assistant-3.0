@@ -1197,10 +1197,63 @@ def build_report(cfg, res):
     A("")
     bad_r = h.get('r_v85_bad', [])
     if bad_r:
-        bad_desc = "；".join(f"{('上行' if r['dir']=='up' else '下行')}{r['jd'].replace('*','')}（{r['start']}～{r['end']}，R={r['R']:.0f}m，V85={r['v85']}km/h，计算半径{r['R_need']}m）" for r in bad_r)
+        up_n = len([r for r in bad_r if r['dir'] == 'up'])
+        dn_n = len([r for r in bad_r if r['dir'] == 'down'])
+
+        def _stake_m(s):
+            m = re.match(r"K?\s*(\d+)\s*\+\s*(\d+(?:\.\d+)?)", str(s))
+            return int(m.group(1)) * 1000 + float(m.group(2)) if m else None
+
+        def _fmt_stake(v):
+            km = int(v // 1000)
+            return "K%d+%03d" % (km, int(round(v - km * 1000)))
+
+        def _rng(vals, unit, dec=1):
+            vs = [float(v) for v in vals]
+            lo, hi = min(vs), max(vs)
+            if hi - lo < 1e-9:
+                return "%.*f%s" % (dec, lo, unit)
+            return "%.*f%s～%.*f%s" % (dec, lo, unit, dec, hi, unit)
+
+        # 分两类统计（回头/一般的划分口径与 skills_runner._parse_ch5_rc_table
+        # 的 R<=40 剔除线保持一致，便于与第11章结论对账）
+        ht_bad = [r for r in bad_r if float(r['R']) <= 40]
+        gn_bad = [r for r in bad_r if float(r['R']) > 40]
+        segs = []
+        if ht_bad:
+            segs.append("回头曲线路段%d处（设计半径%s，运行速度%s，计算所需半径%s）" % (
+                len(ht_bad),
+                _rng([r['R'] for r in ht_bad], "m", 0),
+                _rng([r['v85'] for r in ht_bad], "km/h"),
+                _rng([r['R_need'] for r in ht_bad], "m")))
+        tail = ""
+        if gn_bad:
+            segs.append("一般弯道路段%d处（设计半径%s，运行速度%s，计算所需半径%s）" % (
+                len(gn_bad),
+                _rng([r['R'] for r in gn_bad], "m", 0),
+                _rng([r['v85'] for r in gn_bad], "km/h"),
+                _rng([r['R_need'] for r in gn_bad], "m")))
+            # 主要分布区段：按起点桩号聚类（相邻间距≤2km 归为同一区段），
+            # 取处数最多的前3段。仅给区段首尾桩号，不逐处罗列。
+            pts = sorted([(_stake_m(r['start']), _stake_m(r['end'])) for r in gn_bad
+                          if _stake_m(r['start']) is not None])
+            clusters = []
+            for a, b in pts:
+                if clusters and a - clusters[-1][1] <= 2000:
+                    clusters[-1][1] = max(clusters[-1][1], b)
+                    clusters[-1][2] += 1
+                else:
+                    clusters.append([a, b, 1])
+            clusters.sort(key=lambda c: -c[2])
+            # 取处数最多的前3段后，改按起点桩号升序输出（便于阅读）
+            main = sorted(clusters[:3], key=lambda c: c[0])
+            seg_txt = "、".join("%s～%s" % (_fmt_stake(c[0]), _fmt_stake(c[1])) for c in main)
+            if len(clusters) > 3:
+                seg_txt += "等%d个区段" % len(clusters)
+            tail = "，一般路段不满足处主要集中在%s段" % seg_txt
         A(f"经核查，本项目全线共有{h['n_curves']}条平曲线参与运行速度核查，"
-          f"上行方向有{len([r for r in bad_r if r['dir']=='up'])}处、下行方向有{len([r for r in bad_r if r['dir']=='down'])}处平曲线半径不满足"
-          f"运行速度条件下最小平曲线要求，分别为：{bad_desc}。"
+          f"上行方向有{up_n}处、下行方向有{dn_n}处平曲线半径不满足"
+          f"运行速度条件下最小平曲线要求。其中" + "，".join(segs) + tail + "。"
           f"主要是由于这些路段位于连续上坡弯坡组合路段，车辆预测运行速度较高，按运行速度计算的所需半径略大于设计半径所致。")
         A("")
         A("建议有条件时宜增加平曲线半径或调整圆曲线路段的设计超高，以满足运行速度要求。若受地形或特殊情况限制确实难以优化时，"
@@ -1491,6 +1544,16 @@ def build_report(cfg, res):
     A("##### （一）固有横净距")
     A("")
     xs = cfg.get('cross_section', {})
+    # 计算原则段（2026-09-07 栋哥核查补写）：模板「固有横净距计算原则」提示段此前在 md 中
+    # 无对应内容 → 该提示词原样残留在 docx 中。内容 = 定义 + 适用条件 + 计算/取值说明，
+    # 与相邻「（二）所需横净距」节口径一致（所需横净距按式5.2-1 计算，二者对比判读）。
+    A("固有横净距是指道路既有条件所能提供的横净距，一般通过道路本身条件计算得出，"
+      "适用于路侧为挖方路基、行车视距受边坡遮挡控制的路段；当路侧为填方路段或路侧净区内"
+      "无遮挡物时，横净距不受边坡控制，可不计算固有横净距。固有横净距按最右侧行车道中心线"
+      "至挖方边坡坡面的水平距离逐项累加确定，即：m=最右侧行车道宽度/2+右侧土路肩宽度+边沟宽度+"
+      "碎落台宽度+目高×边坡坡率，其中『目高×边坡坡率』为驾驶人视线在挖方边坡上的水平退缩距离。"
+      f"根据施工图设计文件，本项目综合拟定挖方边坡坡度取1:{xs.get('slope_ratio', 0.5)}进行固有横净距计算。")
+    A("")
     A(f"本项目中，小型车目高采用1.2m高度，对于小型车驾驶人员的位置，取1:0.5，一般挖方路基段固有横净距为："
       f"m={xs.get('lane_width', 3.5)}/2（最右侧行车道宽度/2）+{xs.get('shoulder_width', 0.75)}（右侧土路肩宽度）+"
       f"{xs.get('ditch_width', 0.6)}（边沟宽度）+{xs.get('platform_width', 1.0)}（碎落台宽度）+1.2×0.5（目高对应的边坡水平退缩距离）"
@@ -1530,9 +1593,53 @@ def build_report(cfg, res):
             concl = "满足要求" if r['ok'] else "视距不足"
             A(f"| {i} | {dname} | {r['start']} | {r['end']} | {r['R']:.0f} | {r['v']} | {r['S']:.0f} | {r['h']:.2f} | {'%.2f' % sdata.get('H_small')} | {'%.2f' % (r['h'] - sdata.get('H_small'))} | {concl} |")
     A("")
-    A("由上表可知，本项目路侧小型车视距不足路段，均为车辆预测运行速度较高路段。针对不满足安全停车视距要求的路段，"
-      "建议增大平曲线半径或对右侧挖方边坡进行适当拓宽，使其满足运行速度停车视距要求；若条件受限时，建议采取速度管控策略，"
-      "并在右弯挖方曲线路段外侧车道合理设置减速标线，提醒驾驶员减速慢行。")
+    # 2026-09-07 栋哥整改：表前=核查结论与总体情况；表后=成因+改善方案+速度管控措施，
+    # 不逐条罗列桩号，改为按桩号区间/不足程度自动统计的概括性表述
+    sm_bad = [(t, r) for t in ('up', 'down') for r in sm_stop.get(t, []) if not r['ok']]
+    if sm_bad:
+        def _sm_stake_m(s):
+            m = re.match(r"K?\s*(\d+)\s*\+\s*(\d+(?:\.\d+)?)", str(s))
+            return int(m.group(1)) * 1000 + float(m.group(2)) if m else None
+
+        def _sm_fmt(v):
+            km = int(v // 1000)
+            return "K%d+%03d" % (km, int(round(v - km * 1000)))
+
+        def _sm_rng(vals, unit, dec=1):
+            vs = [float(v) for v in vals]
+            lo, hi = min(vs), max(vs)
+            if hi - lo < 1e-9:
+                return "%.*f%s" % (dec, lo, unit)
+            return "%.*f%s～%.*f%s" % (dec, lo, unit, dec, hi, unit)
+
+        # 按起点桩号聚类（相邻间距≤2km 归为同一区段），取处数最多的前3段，只给区段首尾桩号
+        pts = sorted([(_sm_stake_m(r['start']), _sm_stake_m(r['end']))
+                      for _, r in sm_bad if _sm_stake_m(r['start']) is not None])
+        cl = []
+        for a, b in pts:
+            if cl and a - cl[-1][1] <= 2000:
+                cl[-1][1] = max(cl[-1][1], b)
+                cl[-1][2] += 1
+            else:
+                cl.append([a, b, 1])
+        cl.sort(key=lambda c: -c[2])
+        main = sorted(cl[:3], key=lambda c: c[0])
+        seg_txt = "、".join("%s～%s" % (_sm_fmt(c[0]), _sm_fmt(c[1])) for c in main)
+        if len(cl) > 3:
+            seg_txt += "等%d个区段" % len(cl)
+        Hs = sdata.get('H_small')
+        A(f"由上表可知，本项目路侧小型车停车视距不足路段共{len(sm_bad)}处"
+          f"（上行{len([1 for t, _ in sm_bad if t == 'up'])}处、下行{len([1 for t, _ in sm_bad if t == 'down'])}处），"
+          f"主要集中在{seg_txt}段。上述路段车辆预测运行速度{_sm_rng([r['v'] for _, r in sm_bad], 'km/h')}，"
+          f"所需停车视距{_sm_rng([r['S'] for _, r in sm_bad], 'm', 0)}，"
+          f"计算横净距较设计横净距（{'%.2f' % Hs}m）超出{_sm_rng([r['h'] - Hs for _, r in sm_bad], 'm', 2)}，"
+          f"视距不足主要由于这些路段车辆预测运行速度较高、所需停车视距相应增大，"
+          f"而右侧挖方边坡对横向通视形成遮挡所致。针对不满足安全停车视距要求的路段，"
+          f"建议增大平曲线半径或对右侧挖方边坡进行适当拓宽（提高固有横净距），使其满足运行速度停车视距要求；"
+          f"若条件受限时，建议采取速度管控策略（分段限速），并在右弯挖方曲线路段外侧车道合理设置减速标线，"
+          f"提醒驾驶员减速慢行。")
+    else:
+        A("由上表可知，本项目各右转弯挖方路段小型车停车视距均满足运行速度停车视距要求。")
     A("")
 
     A("#### 大型车路侧停车视距")
@@ -1559,9 +1666,16 @@ def build_report(cfg, res):
             concl = "满足要求" if r['ok'] else "视距不足"
             A(f"| {i} | {dname} | {r['start']} | {r['end']} | {r['R']:.0f} | {r['v']} | {r['S']:.0f} | {r['h']:.2f} | {'%.2f' % sdata.get('H_big')} | {'%.2f' % (r['h'] - sdata.get('H_big'))} | {concl} |")
     A("")
-    A("由上表可知，本项目大型车停车视距不足路段，主要是由于这些路段大型车运行速度相对较高，其停车视距需求较大所致。"
-      "建议优化上述路段线形或对右侧挖方边坡进行适当拓宽，使其满足运行速度停车视距要求；若条件受限时，建议采取速度管控策略，"
-      "并在右弯挖方曲线路段外侧车道合理设置减速标线，提醒驾驶员减速慢行。")
+    # 2026-09-07：0处不足时不得沿用"不足路段"句式（与表5.2-2 矛盾）
+    bg_bad = [(t, r) for t in ('up', 'down') for r in bg_stop.get(t, []) if not r['ok']]
+    if bg_bad:
+        A("由上表可知，本项目大型车停车视距不足路段，主要是由于这些路段大型车运行速度相对较高，其停车视距需求较大所致。"
+          "建议优化上述路段线形或对右侧挖方边坡进行适当拓宽，使其满足运行速度停车视距要求；若条件受限时，建议采取速度管控策略，"
+          "并在右弯挖方曲线路段外侧车道合理设置减速标线，提醒驾驶员减速慢行。")
+    else:
+        A(f"由上表可知，本项目各右转弯挖方路段大型车停车视距均满足运行速度停车视距要求，"
+          f"主要由于大型车视点位置较高（视高2.0m），其固有横净距（{'%.2f' % sdata.get('H_big')}m）大于小型车，"
+          f"横向通视储备相对充足。")
     A("")
 
     # ---- 2.2 会车视距 ----
@@ -1597,9 +1711,11 @@ def build_report(cfg, res):
             concl = "满足要求" if r['ok'] else "视距不足"
             A(f"| {i} | {dname} | {r['start']} | {r['end']} | {r['R']:.0f} | {r['v']} | {r['S']:.0f} | {r['h']:.2f} | {'%.2f' % sdata.get('H_small')} | {'%.2f' % (r['h'] - sdata.get('H_small'))} | {concl} |")
     A("")
-    A("由上表可知，本项目上下行方向大部分路段会车视距存在不足，因此建议：设计单位绘制视距包络图，并结合核查结果及本项目路侧实际情况，"
+    A("由上表可知，本项目上下行方向大部分路段会车视距存在不足，主要由于会车视距按停车视距的2倍取值，"
+      "所需横净距随视距需求增大而显著增加，右转弯挖方路段受内侧挖方边坡遮挡，多数路段横向通视难以满足。"
+      "因此建议：设计单位绘制视距包络图，并结合核查结果及本项目路侧实际情况，"
       "对视距包络线范围内的挖方段、房屋建筑、树木、广告牌等路侧障碍物进行核查，对有清除条件的予以清除，以满足会车视距要求；"
-      "对于无法清除的路段，建议对向车道分界线采用黄色实线，并根据现场实际情况设置凸面镜。")
+      "对于无法清除的路段，建议对向车道分界线采用黄色实线（禁止越线），并根据现场实际情况设置凸面镜。")
     A("")
 
     # ---- 2.3 超车视距 ----
@@ -1638,7 +1754,9 @@ def build_report(cfg, res):
             concl = "满足要求" if r['ok'] else "视距不足"
             A(f"| {i} | {dname} | {r['start']} | {r['end']} | {r['R']:.0f} | {r['v']} | {r['S']:.0f} | {r['h']:.2f} | {'%.2f' % sdata.get('H_small')} | {'%.2f' % (r['h'] - sdata.get('H_small'))} | {concl} |")
     A("")
-    A("由上表可知，本项目上下行方向大部分路段超车视距存在不足，因此建议：设计单位绘制视距包络图，对视距包络线范围内的障碍物予以清除；"
+    A("由上表可知，本项目上下行方向大部分路段超车视距存在不足，主要由于超车视距按表5.2-5取值，远大于停车视距，"
+      "所需横净距相应大幅增加，右转弯挖方路段受内侧挖方边坡遮挡，绝大多数路段难以满足，属山区双车道公路的普遍情况。"
+      "因此建议：设计单位绘制视距包络图，对视距包络线范围内的障碍物予以清除；"
       "若无法清除时，建议对向车道分界线采用黄色实线，并设置凸面镜。同时，应根据规范要求，并考虑经济效益，"
       "至少在3min的行车距离内提供一次超车机会，并在线形指标较好的路段尽可能地提供超车机会。")
     A("")
@@ -1730,21 +1848,26 @@ def build_report(cfg, res):
     A("| 凹形竖曲线最小半径（一般值）（m） | 3000 | 1500 | 700 |")
     A("| 竖曲线最小长度（m） | 170 | 120 | 90 |")
     A("")
+    # 2026-09-08：表5.3-2 后模板仅一个红字占位段（提示词要求同时给出凸/凹最小半径、
+    # 最小长度与结论），故将原两段（半径结论/长度结论）合并为一段输出，
+    # 供 _FILL_MAP_PARA("竖曲线指标核查情况") 整段替换落地。
+    _vparts = []
     if v.get('vcurve_convex_min') is not None and v.get('vcurve_concave_min') is not None:
-        A(f"经核查，本项目凸形竖曲线最小半径为{v['vcurve_convex_min']}m，凹形竖曲线最小半径为{v['vcurve_concave_min']}m，"
-          f"均大于设计速度{Vd}km/h对应的竖曲线最小半径一般值（凸{v.get('vcurve_std', {}).get('convex')}m、凹{v.get('vcurve_std', {}).get('concave')}m），满足规范要求。")
-    else:
-        A("经核查，本项目竖曲线最小半径数据源未提供（？），待补全。")
-    A("")
+        _vparts.append(f"经核查，本项目凸形竖曲线最小半径为{v['vcurve_convex_min']}m，凹形竖曲线最小半径为{v['vcurve_concave_min']}m，"
+          f"均大于设计速度{Vd}km/h对应的竖曲线最小半径一般值（凸{v.get('vcurve_std', {}).get('convex')}m、凹{v.get('vcurve_std', {}).get('concave')}m），满足规范要求")
     if v.get('vcurve_len_min') is not None:
         std_l = v.get('vcurve_len_std', {})
         sta_txt = "（位于终点%s处" % v['vcurve_len_sta'] if v.get('vcurve_len_sta') else "（"
         chain_end = cfg.get('chain_end') or ""
         ext_txt = (f"，因受终点与S300公路平交衔接高程控制，该竖曲线延伸至项目终点{chain_end}）"
                    if chain_end else "）")
-        A(f"经核查，本项目竖曲线最小长度为{v['vcurve_len_min']}m{sta_txt}{ext_txt}"
+        _vparts.append(f"本项目竖曲线最小长度为{v['vcurve_len_min']}m{sta_txt}{ext_txt}"
           f"（规范一般值{std_l.get('general')}m、极限值{std_l.get('limit')}m）"
-          f"{'，满足规范要求' if v['vcurve_len_min'] >= std_l.get('limit', 999) else '，略小于规范极限值，建议施工图阶段对该终点衔接段竖曲线进行核查优化'}。")
+          f"{'，满足规范要求' if v['vcurve_len_min'] >= std_l.get('limit', 999) else '，略小于规范极限值，建议施工图阶段对该终点衔接段竖曲线进行核查优化'}")
+    if _vparts:
+        A("；".join(_vparts) + "。")
+    else:
+        A("经核查，本项目竖曲线指标数据源未提供（？），待补全。")
     A("")
 
     # ---- 3.4 连续长上下坡 ----
@@ -1812,7 +1935,10 @@ def build_report(cfg, res):
         A("根据国内外对道路宽度影响通行能力的实际观测认为，当车道宽度达到某一数值时通过量能达到理论上的最大值，当车道宽度小于该值时，则通行能力降低。"
           "美国公路通行能力手册规定该宽度为3.65m，日本公路技术标准规定为3.50m，我国规定为3.75m。")
         A("")
-        A(f"本项目设计速度为{Vd}km/h，路基宽度为{cs.get('roadbed_width')}m，断面组成为{cs['composition']}。")
+        # 2026-09-08：composition 配置值为"0.75（土路肩）+3.5（行车道）+…"无单位，
+        # 模板参考句口径为"？m（土路肩）"，统一补 m 单位。
+        _comp = re.sub(r"([\d.]+)（", r"\1m（", str(cs['composition']))
+        A(f"本项目设计速度为{Vd}km/h，路基宽度为{cs.get('roadbed_width')}m，断面组成为{_comp}。")
         A("")
         A("本项目行车道横坡为2%，加固肩横坡为3%，设置护栏路段路基加宽50cm，如下图所示：")
         A("")
@@ -1862,12 +1988,16 @@ def build_report(cfg, res):
     A("")
     bh = trans.get('bridge_head', {})
     if bh.get('bridges'):
-        A(f"本项目桥梁横断面组成为：0.5m（混凝土护栏）+8.0m（车行道）+0.5m（混凝土护栏）=9.0m（GX中桥），"
-          f"DT中桥为0.5m（混凝土护栏）+9.0m（车行道）+0.5m（混凝土护栏）=10.0m，"
-          f"BFZ中桥为0.5m（混凝土护栏）+9.5m（车行道）+0.5m（混凝土护栏）=10.5m。")
+        # 2026-09-08 栋哥定稿（方案B填空法）：技能层不写任何项目数值（跨项目安全）——
+        # 图前段=模板 idx518 参考句式骨架，数值位以"？"占位；docx_gen 填空链后置填值：
+        # _FILL_MAP_PARA 整段替换剥壳 → _fill_inline_red_runs 按短语命中该段，
+        # values 取自 _extract_md_facts（从当前项目第7章桥说明动态抓取），
+        # 取不到则保留"？"红字占位（待数据确认，不编造）。
+        # 图后段=过渡核查结论（无数值，宽度图前已列不重复，跨项目可复用）。
+        A("本项目桥梁横断面组成为：？m护栏+？m车行道+？m护栏=？m，如下图所示：")
         A("")
-        A(f"本项目桥梁段宽度（9.0m、10.0m、10.5m）与路基段宽度（8.5m）存在差异，但设计单位在过渡位置通过交通标线、护栏过渡段完成了过渡，"
-          f"保证了断面过渡的顺适，满足要求。")
+        A("经核查，本项目桥梁段宽度与路基段宽度存在差异，但设计单位在过渡位置通过交通标线、护栏过渡段完成了过渡，"
+          "保证了断面过渡的顺适，满足要求。")
     else:
         A("本项目桥头过渡设置情况数据源未提供（？）。建议设计单位在施工图阶段明确桥梁段与路基段宽度差异处的过渡措施，"
           "通过交通标线、护栏过渡段保证断面过渡的顺适。")

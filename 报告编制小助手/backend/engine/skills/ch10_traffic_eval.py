@@ -177,15 +177,16 @@ def build_report(p, pending):
     tv = g(prj, "traffic_volume", "？")
     if tv == "？":
         pending.append("traffic_volume：特征年交通量（pcu/d）")
-    py = g(prj, "passenger_ratio_year", "2028年")
+    # 栋哥 2026-09-07：特征年统一「建成第N年」表述（标签自带"年"字，格式串不再加"年"）
+    py = g(prj, "passenger_ratio_year", "建成第1年")
     pr = g(prj, "passenger_ratio", "？")
     if pr == "？":
         pending.append("passenger_ratio：客车占比（%）")
     tn = g(prj, "traffic_note", "？")
     if tn == "？":
         pending.append("traffic_note：交通组成补充说明（大型车占比等）")
-    L.append("根据\"工可\"对于本项目交通量的预测，本项目特征年（{ty}）交通量约为{tv}pcu/d，整体交通量较小，运行交通量中主要以客车为主，{py}客车占比约{pr}%（其中小客车{ps}%、大客车{pb}%），{tn}。\n".format(
-        ty=g(prj, "traffic_year", "2042年"), tv=tv, py=py, pr=pr,
+    L.append("根据\"工可\"对于本项目交通量的预测，本项目{ty}交通量约为{tv}pcu/d，整体交通量较小，运行交通量中主要以客车为主，{py}客车占比约{pr}%（其中小客车{ps}%、大客车{pb}%），{tn}。\n".format(
+        ty=g(prj, "traffic_year", "建成第15年"), tv=tv, py=py, pr=pr,
         ps=g(prj, "passenger_small_ratio", "78.60"), pb=g(prj, "passenger_big_ratio", "2.02"),
         tn=tn))
 

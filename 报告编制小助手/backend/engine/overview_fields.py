@@ -10,6 +10,27 @@
 import re
 
 
+def built_year_labels(years):
+    """特征年表述统一为「建成第N年」（栋哥 2026-09-07：全文不再出现具体公元年份）。
+
+    基准年取首个特征年（= 建成通车年），N = year − 基准年 + 1。
+    例：2028/2032/2037/2042 → 建成第1年/第5年/第10年/第15年。
+    非数字原样返回，不臆造。
+    """
+    out, base = [], None
+    for y in years:
+        s = str(y).strip() if y is not None else ""
+        try:
+            yi = int(s)
+        except ValueError:
+            out.append(s or "？")
+            continue
+        if base is None:
+            base = yi
+        out.append("建成第%d年" % (yi - base + 1))
+    return out
+
+
 def _find(text, patterns, default=""):
     """按正则列表依次尝试提取，命中即返回。"""
     for p in patterns:
@@ -962,14 +983,16 @@ def extract_overview_fields(data, form):
                      "路线布设受环境制约明显。%s全线地形地质条件相对复杂，存在剥蚀、岩溶地貌，受气象水文的综合影响"
                      "和控制，沿线地质病害主要有堆积体、软土、潜在失稳边坡等。" % tunnel_bypass)
     if traffic["prediction"]:
-        y0 = traffic["prediction"][0].get("year")
-        y1 = traffic["prediction"][-1].get("year")
-        t0 = traffic["prediction"][0].get("total")
-        t1 = traffic["prediction"][-1].get("total")
-        if len(traffic["prediction"]) > 1:
-            yr_txt = "%s年约%dpcu/d，%s年约%dpcu/d" % (y0, t0, y1, t1)
+        # 栋哥 2026-09-07：特征年统一「建成第N年」表述（基准年 = 首个特征年 = 建成通车年），
+        # 标签自带"年"字，故格式串里不再写 %s年。
+        _pred = traffic["prediction"]
+        _lbl = built_year_labels([x.get("year") for x in _pred])
+        t0 = _pred[0].get("total")
+        t1 = _pred[-1].get("total")
+        if len(_pred) > 1:
+            yr_txt = "%s约%dpcu/d，%s约%dpcu/d" % (_lbl[0], t0, _lbl[-1], t1)
         else:
-            yr_txt = "%s年约%dpcu/d" % (y0, t0)
+            yr_txt = "%s约%dpcu/d" % (_lbl[0], t0)
         if traffic["vehicle_mix"]:
             sp = [float(x["small_passenger"]) for x in traffic["vehicle_mix"]]
             lo, hi = int(round(min(sp))), int(round(max(sp)))

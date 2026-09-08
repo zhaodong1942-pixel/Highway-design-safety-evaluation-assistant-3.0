@@ -16,6 +16,7 @@ _serve_*.log
 __pycache__/
 *.pyc
 *.bak
+*.bak_*
 node_modules/
 
 # ===== 报告编制小助手：仅排除运行时数据/产物，源码默认纳入 =====

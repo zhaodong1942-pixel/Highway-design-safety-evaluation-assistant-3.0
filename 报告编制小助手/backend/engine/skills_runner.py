@@ -445,7 +445,11 @@ def _ch11_alignment_details(ch5_md, jd_map=None):
         detail = "、".join(parts) + "平曲线半径不满足运行速度条件下最小平曲线要求"
         if up or dn:
             detail += "（%s）" % "；".join(up + dn)
-        out.append("本项目平曲线半径满足设计速度对应的规范要求；但按运行速度核查，%s，"
+        # 口径衔接（2026-09-07 栋哥要求统一处数口径）：此处处数已剔除回头曲线（R≤40，
+        # 按 30km/h 设计速度单独评价），与 5.1.2 表前"上行6处、下行9处"（含回头曲线10处）
+        # 相差恰为回头曲线数，正文显式注明以供对账。
+        out.append("本项目平曲线半径满足设计速度对应的规范要求；但按运行速度核查（不含回头曲线路段，"
+                   "回头曲线已按30km/h设计速度单独评价），%s，"
                    "建议有条件时调整优化线形，若确实难以优化时，应加强速度管控，完善交安设施，保障行车安全。" % detail)
     # 4. 缓和曲线/平曲线长度满足
     if find1("经核查，本项目全线124个曲线交点中") and find1("经核查，本项目最短平曲线长度为"):
@@ -476,17 +480,24 @@ def _ch11_alignment_details(ch5_md, jd_map=None):
     # 7. 回头曲线 5 处
     if find1("经核查，本项目全线共设置5处回头曲线"):
         out.append("本项目5处回头曲线的间距、线形等满足规范要求，建议通过清理障碍物、设置凸面镜等措施，确保回头曲线路段视距良好。")
-    # 8. 停车视距（小型车 1/6；大型车下行2处）
+    # 8. 停车视距（小型车/大型车处数均动态抓取 ch5 md，与表5.2-1/5.2-2 同口径、可相互校验；
+    #    大型车处数曾硬编码"下行有2处（JD49、JD69）"——G888 残留，与本项目表5.2-2
+    #    "全路段满足要求"矛盾，2026-09-07 栋哥整改改为动态解析）
     s8 = find1("经核查，本项目右转弯挖方路段（R≤650m）共65处参与小型车停车视距核查")
     if s8:
         m8 = re.search(r"上行方向有(\d+)处、下行方向有(\d+)处曲线路段小型车停车视距存在不足", s8)
+        m8b = re.search(r"上行方向有(\d+)处、下行方向有(\d+)处曲线路段大型车停车视距存在不足", ch5_md or "")
         if m8:
-            out.append("本项目上行方向有%s处、下行方向有%s处曲线路段小型车停车视距存在不足；"
-                       "大型车停车视距上行方向满足要求、下行方向有2处（JD49、JD69）存在不足，"
-                       "均为车辆预测运行速度较高路段。建议优化线形，或对右侧挖方边坡进行适当拓宽，"
+            if m8b and (m8b.group(1) != '0' or m8b.group(2) != '0'):
+                big_txt = ("大型车停车视距上行方向有%s处、下行方向有%s处存在不足，"
+                           "均为车辆预测运行速度较高路段" % (m8b.group(1), m8b.group(2)))
+            else:
+                big_txt = "大型车停车视距上、下行方向均满足运行速度停车视距要求"
+            out.append("本项目上行方向有%s处、下行方向有%s处曲线路段小型车停车视距存在不足；%s。"
+                       "建议优化线形，或对右侧挖方边坡进行适当拓宽，"
                        "使其满足运行速度停车视距要求；若条件受限时，建议采取速度管控策略，"
                        "并在右弯挖方曲线路段完善减速标线，提醒驾驶员减速慢行。"
-                       % (m8.group(1), m8.group(2)))
+                       % (m8.group(1), m8.group(2), big_txt))
     # 9. 会车视距 + 超车视距
     s9 = find1("经核查，本项目右转弯挖方路段（R≤650m）共65处参与会车视距核查")
     s9b = find1("经核查，本项目右转弯挖方路段（R≤650m）共65处参与超车视距核查")
@@ -740,13 +751,12 @@ def _assemble_ch11_input(data, form, v85_result, chapter_mds):
         "intro": {},
         "overall": {
             "traffic_analysis": {
-                "traffic_year": "2042",
+                # 栋哥 2026-09-07：特征年统一「建成第N年」表述（不再出现公元年份）；
+                # 2.3 已删除服务水平小节，此处同步不再输出 service_level。
+                "traffic_year": "建成第15年",
                 "traffic_volume": str(total2042) if total2042 else "？",
                 "passenger_ratio": ratio,
                 "freight_note": "大型载重汽车占比极低（不足5%）",
-                "service_level": "服务水平满足《公路路线设计规范》（JTG D20-2017）对%s服务水平"
-                                 "不低于四级的规定要求，设计通行能力能够满足预测交通量的需求"
-                                 % _svc_clause(ov["project"].get("road_class")),
             },
             "project_features": feats,
             "run_speed_analysis": sa,
@@ -1098,7 +1108,6 @@ def _assemble_builtin_only(data, form, builtin_mds):
     traffic = {
         "prediction": [],
         "vehicle_mix": [],
-        "service_level": _extract_section(builtin(2), "交通量及服务水平"),
     }
     tech = []
     for item, unit, key in (
@@ -1163,9 +1172,8 @@ def _fill_from_builtin(cfg, builtin_mds):
         nat["geology"] = _extract_section(builtin(2), "地质条件")
     if not nat.get("earthquake"):
         nat["earthquake"] = _extract_section(builtin(2), "地震")
-    tr = cfg.get("traffic") or {}
-    if not tr.get("service_level"):
-        tr["service_level"] = _extract_section(builtin(2), "交通量及服务水平")
+    # 栋哥 2026-09-07：2.3 已删除「服务水平」小节，不再回填 tr["service_level"]；
+    # 章节标题同步由「交通量及服务水平」改为「交通量」。
     rt = cfg.get("related_traffic") or {}
     if not rt.get("other_road"):
         rt["other_road"] = _extract_section(builtin(2), "与本项目相关的交通情况")
@@ -1558,12 +1566,17 @@ def assemble_ch10(data, form, v85_result=None):
 
     # ---- 交通量及交通组成（复用表8-4/8-5） ----
     traffic_volume = str(pred[-1]["total"]) if pred else ""
-    traffic_year = str(pred[-1]["year"]) + "年" if pred else "2042年"
+    # 栋哥 2026-09-07：特征年统一「建成第N年」表述（基准年 = 首个特征年 = 建成通车年），
+    # 全文不再出现具体公元年份。
+    from engine.overview_fields import built_year_labels as _byl
+    _lbl = _byl([x.get("year") for x in pred]) if pred else []
+    traffic_year = _lbl[-1] if _lbl else "建成第15年"
+    _year_first = _lbl[0] if _lbl else "建成第1年"
     ps_ratio = pb_ratio = p_ratio = ""
     if vmix:
-        m2028 = next((x for x in vmix if x.get("year") == 2028), vmix[0])
-        ps_ratio = m2028.get("small_passenger") or ""
-        pb_ratio = m2028.get("big_passenger") or ""
+        m_first = vmix[0]          # 首个特征年（原硬编码 2028）
+        ps_ratio = m_first.get("small_passenger") or ""
+        pb_ratio = m_first.get("big_passenger") or ""
         try:
             p_ratio = "%.1f" % (float(ps_ratio) + float(pb_ratio))
         except (TypeError, ValueError):
@@ -1666,7 +1679,7 @@ def assemble_ch10(data, form, v85_result=None):
             "long_slope_sections": long_slope,
             "traffic_year": traffic_year,
             "traffic_volume": traffic_volume,
-            "passenger_ratio_year": "2028年",
+            "passenger_ratio_year": _year_first,
             "passenger_ratio": p_ratio,
             "passenger_small_ratio": ps_ratio,
             "passenger_big_ratio": pb_ratio,

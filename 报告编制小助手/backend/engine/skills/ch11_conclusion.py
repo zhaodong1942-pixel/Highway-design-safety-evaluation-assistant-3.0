@@ -115,10 +115,11 @@ def build_overall(data):
     vol = _val(ta.get("traffic_volume"))
     ratio = _val(ta.get("passenger_ratio"))
     freight = _val(ta.get("freight_note"))
-    svc = _val(ta.get("service_level"))
+    # 栋哥 2026-09-07：2.3 已删除「服务水平」小节，结论句不再引用服务水平；
+    # 特征年统一「建成第N年」表述（traffic_year 自带"年"字，不再加"（特征年…）"括注）。
     lines.append(
-        f"根据交通量预测结果，本项目特征年（{year}）预测交通量约{vol}pcu/d，整体交通量较小，"
-        f"运行交通量中主要以小型客车为主（占比约{ratio}），{freight}，{svc}。"
+        f"根据交通量预测结果，本项目{year}预测交通量约{vol}pcu/d，整体交通量较小，"
+        f"运行交通量中主要以小型客车为主（占比约{ratio}），{freight}。"
     )
     lines += ["", _val(ta.get("extra", "结合本项目运行速度预测结果，本项目整体运行速度较高，因此在设计中除考虑安全性之外，还应重点考虑行车的舒适性，尽可能提高全线的平纵面指标，重点考虑交通安全，包括一些主动和被动的安全措施。")), ""]
 
@@ -244,8 +245,9 @@ def build_result(data, sections):
     if ta:
         result["conclusions"].append({
             "section": "11.1.1 交通量分析",
-            "design_item": "交通量及服务水平",
-            "conclusion": f"特征年（{_val(ta.get('traffic_year'))}）交通量约{_val(ta.get('traffic_volume'))}pcu/d，以小型客车为主（{_val(ta.get('passenger_ratio'))}），{_val(ta.get('service_level'))}",
+            "design_item": "交通量",
+            # 栋哥 2026-09-07：去掉 service_level；traffic_year 已是「建成第N年」表述
+            "conclusion": f"{_val(ta.get('traffic_year'))}交通量约{_val(ta.get('traffic_volume'))}pcu/d，以小型客车为主（{_val(ta.get('passenger_ratio'))}）",
             "basis": "第2章交通量预测成果",
         })
     feats = _ensure_list(overall.get("project_features"))

@@ -145,6 +145,27 @@ PLACEHOLDER = "？"
 # 工具函数
 # ============================================================
 
+def feature_year_labels(years):
+    """特征年表述统一为「建成第N年」（栋哥 2026-09-07 要求：全文不再出现具体公元年份）。
+
+    基准年取首个特征年（即建成通车年），N = year − 基准年 + 1。
+    例：2028/2032/2037/2042 → 建成第1年/第5年/第10年/第15年。
+    非数字（如"？"、None）原样返回，不臆造。
+    """
+    out, base = [], None
+    for y in years:
+        s = str(y).strip() if y is not None else ""
+        try:
+            yi = int(s)
+        except ValueError:
+            out.append(s or str(PLACEHOLDER))
+            continue
+        if base is None:
+            base = yi
+        out.append("建成第%d年" % (yi - base + 1))
+    return out
+
+
 def md_table(headers, rows):
     """生成 Markdown 管道表格。"""
     lines = ["| " + " | ".join(str(h) for h in headers) + " |",
@@ -323,16 +344,18 @@ def gen_ch2(p):
         if "地震" not in val(nat, "geology"):
             lines.append(eq + "\n")
 
-    # 2.3 交通量及服务水平
-    lines.append("## 交通量及服务水平\n")
-    lines.append("### 交通量\n")
+    # 2.3 交通量
+    # 栋哥 2026-09-07：①删除原「服务水平」整节（JTG B05-2015 未作要求，且原算法 K、f_w、f_f
+    #   全为硬编码无出处，详见 03文档_校验报告/校验报告_2.3节_交通量及服务水平_20260907.md）；
+    # ②特征年统一用「建成第N年」表述，全文不再出现具体公元年份。
+    lines.append("## 交通量\n")
     tr = p.get("traffic", {})
     lines.append("根据工可资料，本项目各特征年的远景交通量预测结果见下表：\n")
     lines.append("**表2.3-1 本项目远景交通量（单位：辆（小客车）/日）**\n")
     pred = tr.get("prediction", [])
     if pred:
-        years = [str(x["year"]) for x in pred]
-        lines.append(md_table(["路段", "年份/车型"] + years, [
+        years = feature_year_labels([x.get("year") for x in pred])
+        lines.append(md_table(["路段", "特征年/车型"] + years, [
             ["G000", "客车"] + [str(x.get("passenger", "")) for x in pred],
             ["G000", "货车"] + [str(x.get("freight", "")) for x in pred],
             ["—", "合计"] + [str(x.get("total", "")) for x in pred],
@@ -341,50 +364,14 @@ def gen_ch2(p):
         lines.append(PLACEHOLDER + "\n")
     mix = tr.get("vehicle_mix", [])
     if mix:
-        lines.append("未来年份车型构成预测结果（折算数，单位：%）如下表所示：\n")
-        lines.append("**表2.3-2 未来年份车型构成预测结果（折算数）**\n")
-        lines.append(md_table(["车型比例", "小货", "中货", "大货", "小客", "大客"], [
-            [str(x["year"])] + [str(x.get(k, "")) + "%" for k in
-                                ("small_freight", "mid_freight", "big_freight", "small_passenger", "big_passenger")]
-            for x in mix
+        mix_years = feature_year_labels([x.get("year") for x in mix])
+        lines.append("各特征年车型构成预测结果（折算数，单位：%）如下表所示：\n")
+        lines.append("**表2.3-2 各特征年车型构成预测结果（折算数）**\n")
+        lines.append(md_table(["特征年", "小货", "中货", "大货", "小客", "大客"], [
+            [mix_years[i]] + [str(x.get(k, "")) + "%" for k in
+                              ("small_freight", "mid_freight", "big_freight", "small_passenger", "big_passenger")]
+            for i, x in enumerate(mix)
         ]) + "\n")
-
-    lines.append("### 服务水平\n")
-    lines.append("#### （一）基本规定\n")
-    lines.append(
-        "服务水平，是指道路使用者从道路状况、交通条件、运行环境等方面可能得到的服务程度或服务质量，"
-        "如可以提供的行车速度、舒适、方便、司机的视野以及经济安全等方面所能得到的实际效果和服务程度。\n")
-    lines.append(
-        "在不同的服务水平条件下，交通安全影响的突出重点有所不同。具体表现为：服务水平高，驾驶员行车自由度大，"
-        "虽然受交通流中其他车辆的干扰影响小，但通常会伴随着较快的行车速度，通行效率往往较高；服务水平较低时，"
-        "车流处于不稳定状态，驾驶自由度低，表现为车辆间干扰大，容易发生剐蹭、追尾等事故。\n")
-    _rc = str((p.get("project") or {}).get("road_class") or "").strip()
-    _cls = next((c for c in ("二级", "三级", "四级") if c in _rc), "")
-    if _cls in ("二级", "三级"):
-        lines.append("根据《公路工程技术标准》（JTGB01-2014）、《公路路线设计规范》（JTG D20-2017）的相关规定，"
-                     f"{_cls}公路服务水平应不低于四级。\n")
-        lines.append("《公路路线设计规范》（JTG D20-2017）规定，%s应按下表选用：\n"
-                     % SERVICE_TABLE[_cls]["title"])
-        lines.append(f"**表2.3-3 {SERVICE_TABLE[_cls]['title']}**\n")
-        lines.append(md_table(SERVICE_TABLE_HEADER, SERVICE_TABLE[_cls]["rows"]) + "\n")
-    else:
-        # 四级公路：D20-2017 表3.2.1 设计服务水平为"—"，不要求服务水平评价
-        lines.append("根据《公路工程技术标准》（JTGB01-2014）、《公路路线设计规范》（JTG D20-2017）的相关规定，"
-                     "四级公路不要求服务水平评价（D20-2017 表3.2.1 四级公路设计服务水平为—）。\n")
-    lines.append("服务水平的计算，应结合道路交通量和通行能力计算。\n")
-    lines.append("#### （二）车型折算\n")
-    lines.append("在进行服务水平计算时，需要对各种不同车型进行归一折算，一般而言，不同车型折算系数如下表所示：\n")
-    lines.append("**表2.3-4 车型折算系数表**\n")
-    lines.append(md_table(VEHICLE_COEF_TABLE[0], VEHICLE_COEF_TABLE[1:]) + "\n")
-    lines.append("#### （三）通行能力\n")
-    lines.append(
-        "根据《公路路线设计规范》（JTG D20-2017）3.6.2的规定，二级、三级公路通行能力应结合设计通行能力、"
-        "设计服务水平下的最大服务交通量、交通组成修正系数、方向分布系数、车道宽度、路肩宽度修正系数、"
-        "路侧干扰修正系数综合确定。一般通过下式计算：\n")
-    lines.append("（式2.3-1）\n")
-    lines.append("#### （四）服务水平\n")
-    sl = tr.get("service_level", "")
-    lines.append((sl + "\n") if sl else PLACEHOLDER + "\n")
 
     # 2.4 主要技术指标
     lines.append("## 主要技术指标\n")

@@ -244,7 +244,8 @@ def gen_ch2(data, form):
     md.append("")
     md.append("本项目沿线地形地貌、水文气象及地质条件详见设计文件（总说明），此处不再赘述。")
     md.append("")
-    md.append("### 交通量及服务水平")
+    # 栋哥 2026-09-07：2.3「服务水平」小节已删除，章节标题同步改为「交通量」
+    md.append("### 交通量")
     md.append("")
     md.append("根据交通量预测结果，本项目远景特征年预测交通量约%s pcu/d（详见设计文件）。" % _F(form, "traffic_volume"))
     md.append("")
@@ -828,12 +829,13 @@ def gen_ch6(data, form, v85_result, skill_result=None):
         ds = _F(form, "design_speed") if _F(form, "design_speed") != "？" else _d(data, "design_speed", "？")
         v85 = "～".join("%skm/h" % x.strip() for x in str(params.get("v85_range") or "30,65").split(","))
         aadt_bidir = float(params.get("aadt_bidir") or 0)
-        aadt_year = params.get("aadt_year") or ""
+        # 栋哥 2026-09-07：aadt_year 已是「建成第N年」表述（自带"年"字），格式串不再加"年"
+        aadt_year = params.get("aadt_year") or "建成第15年"
         fc = comp.get("fc_range") or []
         fc_txt = "%.1f～%.1f" % (min(fc), max(fc)) if len(fc) == 2 else "1.0～1.9"
         txt = ("本项目设计速度%skm/h，根据运行速度预测结果（见第4章），本项目小客车运行速度基本保持在%s之间，"
                "路侧净区评价按不利条件取小客车运行速度%.0fkm/h档进行查图计算。"
-               "根据交通量预测结果（见第2章），本项目远景特征年（%s年）预测交通量约%.0fpcu/d，双向两车道，"
+               "根据交通量预测结果（见第2章），本项目远景特征年（%s）预测交通量约%.0fpcu/d，双向两车道，"
                "单向到达交通量（AADT）约%.0fpcu/d，按不利条件取AADT%s档查图。"
                "经查图，本项目填方直线段计算净区宽度约为%.1fm，挖方直线段计算净区宽度约为%.1fm"
                % (ds, v85, comp.get("v_level", 60), aadt_year, aadt_bidir, comp.get("aadt_oneway", 0),
