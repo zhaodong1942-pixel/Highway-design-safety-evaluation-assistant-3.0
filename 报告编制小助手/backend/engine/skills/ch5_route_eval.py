@@ -1149,8 +1149,17 @@ def build_report(cfg, res):
     if non_ht_R:
         min_R = min(x['R'] for x in non_ht_R)
         min_jds = [x['jd'] for x in non_ht_R if abs(x['R'] - min_R) < 0.001]
+        # 比较词动态判定（2026-09-09）：原写死「等于」，最小半径 70m vs 极限值 30m 时口径错误。
+        _r_lim = to_num(rds.get('limit'))
+        if _r_lim is None:
+            _cmp = "对应"
+            _ok = True
+        else:
+            _cmp = "大于" if min_R > _r_lim else ("等于" if abs(min_R - _r_lim) < 0.001 else "小于")
+            _ok = min_R >= _r_lim - 1e-6
+        _tail = "均满足规范要求" if _ok else "不满足规范要求，建议对该路段平曲线半径进行优化"
         A(f"本项目平曲线最小半径为{min_R:.0f}m（共{len(min_jds)}处，即{'、'.join(min_jds)}），"
-          f"等于设计速度{Vd}km/h、最大超高8%对应的圆曲线最小半径极限值{rds.get('limit')}m；")
+          f"{_cmp}设计速度{Vd}km/h、最大超高8%对应的圆曲线最小半径极限值{rds.get('limit')}m；")
         if ht_R:
             ht_min = min(x['R'] for x in ht_R)
             ht_jds = [x['jd'] for x in ht_R if abs(x['R'] - ht_min) < 0.001]
@@ -1163,10 +1172,11 @@ def build_report(cfg, res):
               f"回头曲线采用30km/h设计速度，其最小半径极限值为30m。")
             A(f"经核查，本项目设计文件中，回头曲线路段设计速度选用30km/h（D20-2017 第7.10.3条规定"
               f"主线设计速度{Vd}km/h的公路回头曲线可选用25km/h或20km/h，本项目选用30km/h属上靠特殊处理），"
-              f"采用圆曲线最小半径为30m；非回头曲线路段，设计速度为{Vd}km/h，采用圆曲线最小半径为{rds.get('limit')}m，均满足规范要求。")
+              f"采用圆曲线最小半径为30m；非回头曲线路段，设计速度为{Vd}km/h，"
+              f"采用圆曲线最小半径为{rds.get('limit')}m，{_tail}。")
         else:
             A(f"经核查，本项目全线无回头曲线，非回头曲线路段设计速度为{Vd}km/h，"
-              f"采用圆曲线最小半径为{rds.get('limit')}m，均满足规范要求。")
+              f"采用圆曲线最小半径为{rds.get('limit')}m，{_tail}。")
     A("")
     A("#### （二）按运行速度核查")
     A("")
@@ -1258,6 +1268,19 @@ def build_report(cfg, res):
         A("")
         A("建议有条件时宜增加平曲线半径或调整圆曲线路段的设计超高，以满足运行速度要求。若受地形或特殊情况限制确实难以优化时，"
           "可参考平曲线设计半径适应的设计速度进行合理限速和增大路面摩擦性，并辅以设置急弯、连续弯道等警告标志，同时加强高填方弯道路段的护栏设计。")
+        A("")
+    else:
+        # 2026-09-09 补（N2/P1）：无不满路段时本段此前**整段不输出**，而通用模板 idx743
+        # 「【请总结平曲线半径不满足运行速度要求路段的分布特征及主要原因…】」是必填段
+        # → 村道等 0 处不满足的项目该提示词原样残留。补结论句，句式照模板示例：
+        # 「除回头曲线外共有？条平曲线参与运行速度核查，上行？处、下行？处不满足」。
+        # ⚠ n_curves 为平曲线总数（**含**回头曲线），须扣掉回头曲线数才是
+        #   「除回头曲线外」的条数——ht_R 由 is_switchback 判定，见本函数上文。
+        _up_n = len([r for r in h.get('r_v85', {}).get('up', []) if not r['ok']])
+        _dn_n = len([r for r in h.get('r_v85', {}).get('down', []) if not r['ok']])
+        A(f"经核查，本项目除回头曲线外共有{h['n_curves'] - len(ht_R)}条平曲线参与运行速度核查，"
+          f"上行方向有{_up_n}处、下行方向有{_dn_n}处平曲线半径不满足"
+          f"运行速度条件下最小平曲线要求，本项目平曲线半径均满足运行速度条件下的最小平曲线半径要求。")
         A("")
 
     # ---- 1.3 缓和曲线 ----

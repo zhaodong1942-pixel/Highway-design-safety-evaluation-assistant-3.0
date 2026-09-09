@@ -1335,6 +1335,15 @@ _FILL_MAP_PARA = [
     #     填进表前会与下方 idx288/idx289 重复（2026-09-07 实测踩过）。
     # md 侧（二）节段落序：idx0 核查结论 / idx1 分布特征+原因 / idx2 建议
     ("路线", "平曲线半径核查情况", "（二）按运行速度核查", ("设计超高按", 0), True),
+    # 模板 idx743「【请总结平曲线半径不满足运行速度要求路段的分布特征及主要原因…】」（表5.1-6 表后段）
+    #   → md「（二）按运行速度核查」节表后「分布特征+原因」句（2026-09-09 修 N2/P1）。
+    #   此前该模板段**无映射、也无源**，村道等 0 处不满足的项目提示词整段残留（产物 idx1768）。
+    #   根因在技能层：ch5 只有 `if bad_r:` 分支输出该句，0 处不满足时整段不输出。
+    #   已同步在 ch5 补 else 分支（句式照模板示例「除回头曲线外共有？条…」）。
+    #   锚点候选链：新 else 分支句首「除回头曲线外共有」；有不满路段时走原分支（句含
+    #   「主要是由于这些路段」）。⚠ 不可取 idx/「经核查」——节内 idx0 已给表前段用过。
+    ("路线", "分布特征及主要原因", "（二）按运行速度核查",
+     ("除回头曲线外共有", "主要是由于这些路段"), True),
     # ---- 5.1.7 回头曲线线形 / 5.3.1 最大纵坡（2026-09-07 栋哥核查 5.1.2 时连带发现）----
     # 这两处模板提示段此前无任何显式映射，靠 _semantic_match 打分兜底；而 md「（一）按设计速度
     # 核查」节内高频出现"回头曲线""最小半径"等词 → 打分胜出，两个提示段都被填成该节**整节**
@@ -2789,10 +2798,14 @@ def _fill_inline_red_runs(body, md_files=None, road_class=""):
         # md，不再有跨项目污染，取不到一律"？"（禁止编造）。
         # 处数优先用第11章自身口径 switchback_n_ch11——本项目 md 内部矛盾：
         # 第5章写"0处回头曲线"，第3/10/11章均写"5处（最小半径30m）"，各章按各章口径填。
+        # ⚠ 0-falsy 坑（2026-09-09 修）：原写 `facts.get("switchback_n") or "？"`，
+        #   无回头曲线的项目 switchback_n=0 → 被判 falsy → 填"？"，产物即
+        #   「存在？处回头曲线」（村道项目实测）。0 是**真值**，必须照填。
+        _sw_n = facts.get("switchback_n_ch11")
+        if _sw_n is None:
+            _sw_n = facts.get("switchback_n")
         _set("存在？处回头曲线（平曲线半径为？m），局部平面线形采用极限值（平曲线半径为？m）",
-             [str(facts.get("switchback_n_ch11")
-                  if facts.get("switchback_n_ch11") is not None
-                  else facts.get("switchback_n") or "？"),
+             [str(_sw_n) if _sw_n is not None else "？",
               str(facts.get("switchback_radius") or "？"),
               str(facts.get("limit_curve_r") or "？"),
               str(facts.get("max_grade") or "？")])
@@ -2821,6 +2834,10 @@ def _fill_inline_red_runs(body, md_files=None, road_class=""):
         ptext = "".join(t.text or "" for t in p.iter(qn("w:t"))).replace("?", "？")
         for phrase, values in INLINE_PATTERNS:
             if phrase in ptext and len(values) == q_count:
+                # [N1-DEBUG] 定位「存在7.9处回头曲线」类错配：记录每次命中的 phrase/values/坑数
+                if os.environ.get("DOCXGEN_INLINE_DEBUG"):
+                    print("[inline-hit] q=%d phrase=%.40s values=%s | ptext=%.60s"
+                          % (q_count, phrase, values, ptext), flush=True)
                 vi = 0
                 for r in red_q_runs:
                     for t in r.iter(qn("w:t")):
@@ -2828,14 +2845,26 @@ def _fill_inline_red_runs(body, md_files=None, road_class=""):
                             # 2026-09-08 修：原逻辑每 w:t 只替换 1 个"？"（break 跳出），
                             # 模板固有段"？"分散多 run 时无碍，但 _FILL_MAP_PARA 整段替换
                             # 后的"？骨架"段（如桥头 idx518）为单 run 多"？"，只填第一个
-                            # 余下残留。改为同 t 内连续替换，直到 values 耗尽或该 t 无"？"；
-                            # 对每 t 单"？"的既有段行为完全不变。
-                            while vi < len(values):
+                            # 余下残留。改为同 t 内连续替换。
+                            #
+                            # 2026-09-09 修（N1/P0）：上面"连续替换"的退出条件写成
+                            #   「该 t 无"？"即停」，但**当 values 自身含"？"占位时，
+                            #   填完 t.text 仍是"？"，循环不退出 → 后续 values 被全部
+                            #   灌进同一个 run**，前一个值被后一个覆盖，最后一个值留在
+                            #   第 1 个坑位。实测村道项目：values=['？','？','？','7.9']
+                            #   → 第 1 个红 run 连填 4 次 → 产物「存在7.9处回头曲线」
+                            #   （最大纵坡 7.9% 错填进回头曲线处数位）。
+                            # 正解：以**替换前**该 t 内的"？"个数为上限，填够就换下一个 t。
+                            #   桥头 idx518（单 run 多"？"）n_q>1 仍可连填，行为不变。
+                            n_q = sum((t.text or "").count(q) for q in QM)
+                            _n = 0
+                            while vi < len(values) and _n < n_q:
                                 _hit = False
                                 for q in QM:
                                     if q in t.text:
                                         t.text = t.text.replace(q, str(values[vi]), 1)
                                         vi += 1
+                                        _n += 1
                                         _hit = True
                                         break
                                 if not _hit:

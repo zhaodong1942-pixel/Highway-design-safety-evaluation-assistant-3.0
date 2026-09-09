@@ -283,17 +283,50 @@ def _safe_float(s):
         return 0.0
 
 
+def _merge_blocks(blocks):
+    """多标段（多 sheet）行块合并 —— 与 parser.xlsx_parser.merge_sheet_rows 同逻辑。
+
+    自包含版本（供本模块被 ch7/ch8 子进程调用时使用，见 parse_horizontal 注释）。
+      · 第 1 块整表保留（含表头）→ 单 sheet 项目行为与改前完全一致；
+      · 后续块跳过表头区（定位首个含 JD 号 / 桩号的数据行）后追加。
+    """
+    if not blocks:
+        return []
+    out = list(blocks[0])
+    for rows in blocks[1:]:
+        start = 0
+        for i, r in enumerate(rows):
+            hit = any(re.search(r"JD\s*\d", str(v or ""), re.I) for v in r)
+            if not hit and len(r) > 1:
+                hit = bool(re.match(r"^K?\d+\+\d", str(r[1] or "").strip()))
+            if hit:
+                start = i
+                break
+        out.extend(rows[start:])
+    return out
+
+
 def parse_horizontal(zt_path):
-    """解析直线曲线转角表文件 → parse_horizontal_rows 的 curves（按 zh 排序）"""
+    """解析直线曲线转角表文件 → parse_horizontal_rows 的 curves（按 zh 排序）
+
+    2026-09-09：原取 worksheets[0]，多标段（每标段一个 sheet）项目只解析第 1 个
+    标段。改为合并全部非空 sheet（第 2 个起跳过表头区），单 sheet 项目行为不变。
+    """
+    # ⚠ 不要 import parser.xlsx_parser：本函数会被 ch7/ch8 以**子进程**调用，
+    #   其 sys.path 只有 backend/engine，`parser` 包在 backend/ 下会 ImportError
+    #   （2026-09-09 实测导致第7/8章技能整体失败）。故此处自包含实现。
     wb = openpyxl.load_workbook(zt_path, read_only=True, data_only=True)
-    ws = wb.worksheets[0]
-    rows = []
-    for row in ws.iter_rows(values_only=True):
-        vals = ["" if v is None else str(v) for v in row]
-        if any(v.strip() for v in vals):
-            rows.append(vals)
+    blocks = []          # 各 sheet 的非空行
+    for ws in wb.worksheets:
+        rows = []
+        for row in ws.iter_rows(values_only=True):
+            vals = ["" if v is None else str(v) for v in row]
+            if any(v.strip() for v in vals):
+                rows.append(vals)
+        if rows:
+            blocks.append(rows)
     wb.close()
-    return parse_horizontal_rows(rows)
+    return parse_horizontal_rows(_merge_blocks(blocks))
 
 
 def parse_vertical_rows(rows):
@@ -333,16 +366,23 @@ def parse_vertical_rows(rows):
 
 
 def parse_vertical(zg_path):
-    """解析纵坡竖曲线表文件 → parse_vertical_rows 的变坡点列表"""
+    """解析纵坡竖曲线表文件 → parse_vertical_rows 的变坡点列表
+
+    2026-09-09：同 parse_horizontal，合并多标段 sheet，单 sheet 行为不变。
+    """
+    # ⚠ 同上：自包含实现，避免在 ch7/ch8 子进程中 import parser 失败
     wb = openpyxl.load_workbook(zg_path, read_only=True, data_only=True)
-    ws = wb.worksheets[0]
-    rows = []
-    for row in ws.iter_rows(values_only=True):
-        vals = ["" if v is None else str(v) for v in row]
-        if any(v.strip() for v in vals):
-            rows.append(vals)
+    blocks = []
+    for ws in wb.worksheets:
+        rows = []
+        for row in ws.iter_rows(values_only=True):
+            vals = ["" if v is None else str(v) for v in row]
+            if any(v.strip() for v in vals):
+                rows.append(vals)
+        if rows:
+            blocks.append(rows)
     wb.close()
-    return parse_vertical_rows(rows)
+    return parse_vertical_rows(_merge_blocks(blocks))
     return stakes
 
 

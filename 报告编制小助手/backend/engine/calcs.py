@@ -32,8 +32,14 @@ def run_v85(plan_sheets, grade_sheets, design_speed, end_stake, start_stake=0.0)
             result["error"] = "缺少直线曲线转角表或纵坡竖曲线表"
             return result
         # 构造 v85_engine 需要的 rows 结构（从已解析的 sheets 提取）
-        zt_rows = plan_sheets[0]["rows"]
-        zg_rows = grade_sheets[0]["rows"]
+        # 2026-09-09：多标段（多 sheet）合并，原取 [0] 只解析第 1 个标段
+        try:
+            from parser.xlsx_parser import merge_sheet_rows
+            zt_rows = merge_sheet_rows(plan_sheets)
+            zg_rows = merge_sheet_rows(grade_sheets)
+        except ImportError:      # 子进程/非常规 sys.path 下回退原行为
+            zt_rows = plan_sheets[0]["rows"]
+            zg_rows = grade_sheets[0]["rows"]
 
         curves = _parse_zt_rows(zt_rows)
         stakes = _parse_zg_rows(zg_rows)

@@ -22,6 +22,11 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import v85_engine as v85  # noqa: E402  （转角表/纵坡表智能解析，与 calcs 同源）
+try:
+    from parser.xlsx_parser import merge_sheet_rows  # 多标段多 sheet 合并
+except ImportError:  # 非常规 sys.path 下回退原行为（仅取第 1 个 sheet）
+    def merge_sheet_rows(sheets):
+        return (sheets[0].get("rows") or []) if sheets else []
 
 SKILLS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "skills")
 PY = sys.executable
@@ -152,13 +157,13 @@ def _v85_speed_str(rec):
 # 第5章 路线设计评价
 # ============================================================
 def _plan_rows(data):
-    sheets = data.get("plan_sheets") or []
-    return sheets[0]["rows"] if sheets else []
+    # 2026-09-09：多标段（多 sheet）直曲表合并——原取 sheets[0] 只解析第 1 个标段，
+    # 村道项目 3 标段实际 36 条平曲线只统计到 15 条。单 sheet 项目行为不变。
+    return merge_sheet_rows(data.get("plan_sheets") or [])
 
 
 def _grade_rows(data):
-    sheets = data.get("grade_sheets") or []
-    return sheets[0]["rows"] if sheets else []
+    return merge_sheet_rows(data.get("grade_sheets") or [])
 
 
 def assemble_ch5(data, form, v85_summary):
@@ -1526,6 +1531,70 @@ def _extract_al_sentence(al, patterns):
     return ""
 
 
+def _ch10_curve_stats(data):
+    """第10章「线形条件」三项指标的**直曲表实算兜底**（2026-09-09 修 N3/P1）。
+
+    背景：这三项原只从设计文件「主要技术指标表」取（tech["平曲线占路线总长"]、
+    tech["回头曲线最小半径"]、tech["平曲线最小半径"]）。村道等项目该表无对应行
+    → ch10 渲染成「平曲线占路线总长？%，存在回头曲线？处（回头曲线最小半径为？m）」，
+    产物里就是 3 个红「？」残留（N3/P1）。
+
+    数据其实可得——直曲表（S2-4，多标段多 sheet 已由 merge_sheet_rows 合并）即可算出，
+    且与第5章**同源同法**，口径一致：
+      · 回头曲线判据：转角≥130° 且 R≤40m（ch5_route_eval.is_switchback）
+      · 平曲线最小半径：非回头曲线中的最小 R
+      · 平曲线占路线总长：Σ平曲线长(Lc) / 路线总长(m) × 100%（ch5 eval_horizontal 同式）
+    取不到（无直曲表/解析异常）返回空 dict，调用方保留原「？」——宁缺勿编。
+    """
+    try:
+        rows = v85.parse_horizontal_rows(merge_sheet_rows(data.get("plan_sheets") or []))
+    except Exception:
+        return {}
+
+    def _num(v):
+        try:
+            return float(str(v).replace(",", "").strip())
+        except (TypeError, ValueError):
+            return None
+
+    def _deg(a):
+        """'右23°15′30″' → 23.2583 度（与 ch5_route_eval.angle_deg 同式）"""
+        s = str(a or "")
+        m = re.search(r"[左右]?(\d+)°(\d+)′([\d.]+)″", s)
+        if m:
+            return int(m.group(1)) + int(m.group(2)) / 60 + float(m.group(3)) / 3600
+        m = re.search(r"[左右]?(\d+)°(\d+)′", s)
+        if m:
+            return int(m.group(1)) + int(m.group(2)) / 60
+        return None
+
+    out = {}
+    r_non_ht, r_ht, lc_sum = [], [], 0.0
+    for c in rows:
+        R = _num(c.get("R"))
+        if R is None:
+            continue
+        lc_sum += _num(c.get("Lc")) or 0.0
+        if (_deg(c.get("angle")) or 0) >= 130 and R <= 40:   # is_switchback（ch5 同判据）
+            r_ht.append(R)
+        else:
+            r_non_ht.append(R)
+    if r_non_ht:
+        out["hcurve_min_r"] = "%d" % round(min(r_non_ht))
+    # 0 处也要给 "0"——不给则 ch10 只能渲染「存在回头曲线？处」；
+    # ch10 技能层见到 "0" 会改写成「全线无回头曲线」。
+    out["switchback_count"] = str(len(r_ht))
+    if r_ht:
+        out["switchback_min_r"] = "%d" % round(min(r_ht))
+    try:
+        route_m = float(data.get("route_length")) * 1000
+    except (TypeError, ValueError):
+        route_m = 0
+    if route_m and lc_sum:
+        out["curve_percent"] = "%.1f" % (lc_sum / route_m * 100)
+    return out
+
+
 def assemble_ch10(data, form, v85_result=None):
     name = form.get("project_name") or data.get("project_name") or "公路项目"
     ds = form.get("design_speed") or data.get("design_speed") or 40
@@ -1554,6 +1623,21 @@ def assemble_ch10(data, form, v85_result=None):
     switchback_count = _split_slash(tech.get("回头曲线最小半径"), 1)
     switchback_min_r = _split_slash(tech.get("回头曲线最小半径"), 0)
     hcurve_min_r = _split_slash(tech.get("平曲线最小半径"), 0)
+    # 2026-09-09（N3/P1）：上述指标表缺行时（村道等项目表2.4-1 无「平曲线占路线总长」
+    # 「回头曲线最小半径」），用直曲表实算值兜底，避免 ch10 输出「？」→ docx 红占位残留。
+    # ⚠ 仅补**空值**：设计文件有明确数值时仍以设计文件为准（宁用原值，不擅自改口径）。
+    _st = _ch10_curve_stats(data) or {}
+    for _k, _v in (("curve_percent", curve_percent), ("switchback_count", switchback_count),
+                   ("switchback_min_r", switchback_min_r), ("hcurve_min_r", hcurve_min_r)):
+        if not _v and _st.get(_k):
+            if _k == "curve_percent":
+                curve_percent = _st[_k]
+            elif _k == "switchback_count":
+                switchback_count = _st[_k]
+            elif _k == "switchback_min_r":
+                switchback_min_r = _st[_k]
+            else:
+                hcurve_min_r = _st[_k]
     max_slope = _split_slash(tech.get("最大纵坡"), 0)
     # 连续长上、下坡段（S2-1 3.3 节正文）
     m_ls = re.search(r"存在2段连续长上、下坡路段，分别位于(.{0,120}?平均纵坡4\.5%)", al, re.S)

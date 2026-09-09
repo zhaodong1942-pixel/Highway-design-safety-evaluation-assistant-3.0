@@ -169,8 +169,17 @@ def build_report(p, pending):
     ls = g(prj, "long_slope_sections", "？")
     if ls == "？":
         pending.append("long_slope_sections：连续长上、下坡路段（桩号/高差/平均纵坡）")
-    L.append("本项目为{terrain}公路，受地形限制，道路平面线形蜿蜒曲折，平曲线占路线总长{cp}%，存在回头曲线{sc}处（回头曲线最小半径为{sr}m），局部平面线形技术指标较低（平曲线最小半径为{hr}m）；道路纵向起伏较大，最大纵坡采用{ms}%，存在2段连续长上、下坡路段，{ls}。\n".format(
-        terrain=terrain, cp=cp, sc=sc, sr=sr, hr=hr, ms=ms, ls=ls))
+    # 2026-09-09（N3/P1）：原句式无条件写「存在回头曲线{sc}处（回头曲线最小半径为{sr}m）」，
+    # 0 处回头曲线的项目会输出「存在回头曲线0处（回头曲线最小半径为？m）」——既自相矛盾，
+    # 又留一个"？"占位（产物里就是红"？"残留）。改为按处数切换句式。
+    if str(sc) in ("0", "", "？"):
+        sw_txt = "全线无回头曲线"
+    elif sr in ("？", "", "—"):
+        sw_txt = "存在回头曲线{sc}处".format(sc=sc)
+    else:
+        sw_txt = "存在回头曲线{sc}处（回头曲线最小半径为{sr}m）".format(sc=sc, sr=sr)
+    L.append("本项目为{terrain}公路，受地形限制，道路平面线形蜿蜒曲折，平曲线占路线总长{cp}%，{sw}，局部平面线形技术指标较低（平曲线最小半径为{hr}m）；道路纵向起伏较大，最大纵坡采用{ms}%，存在2段连续长上、下坡路段，{ls}。\n".format(
+        terrain=terrain, cp=cp, sw=sw_txt, hr=hr, ms=ms, ls=ls))
 
     # （二）交通量及交通组成
     L.append("### （二）交通量及交通组成\n")
