@@ -1623,13 +1623,12 @@ def assemble_ch10(data, form, v85_result=None):
     switchback_count = _split_slash(tech.get("回头曲线最小半径"), 1)
     switchback_min_r = _split_slash(tech.get("回头曲线最小半径"), 0)
     hcurve_min_r = _split_slash(tech.get("平曲线最小半径"), 0)
-    # 2026-09-09（N3/P1）：上述指标表缺行时（村道等项目表2.4-1 无「平曲线占路线总长」
-    # 「回头曲线最小半径」），用直曲表实算值兜底，避免 ch10 输出「？」→ docx 红占位残留。
-    # ⚠ 仅补**空值**：设计文件有明确数值时仍以设计文件为准（宁用原值，不擅自改口径）。
+    # 2026-09-09（N3/P1，栋哥同日定口径）：四项指标**统一以直曲表实算值为准**——
+    # 原"设计文件技术指标表优先"会让第10章与第5章口径打架（村道 65m vs 70m）。
+    # 实算值来自 S2-4 直曲表（与第5章同一算法），取不到时才回退技术指标表。
     _st = _ch10_curve_stats(data) or {}
-    for _k, _v in (("curve_percent", curve_percent), ("switchback_count", switchback_count),
-                   ("switchback_min_r", switchback_min_r), ("hcurve_min_r", hcurve_min_r)):
-        if not _v and _st.get(_k):
+    for _k in ("curve_percent", "switchback_count", "switchback_min_r", "hcurve_min_r"):
+        if _st.get(_k):
             if _k == "curve_percent":
                 curve_percent = _st[_k]
             elif _k == "switchback_count":

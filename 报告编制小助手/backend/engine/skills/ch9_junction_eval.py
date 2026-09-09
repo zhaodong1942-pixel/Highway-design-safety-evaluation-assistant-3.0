@@ -147,6 +147,11 @@ def classify(junctions):
             stats["plane_count"] += 1
         elif connect == "道口搭接":
             stats["daokou_count"] += 1
+        elif connect == "":
+            # 2026-09-09：连接方式列缺失时**必须计入平面交叉总数**——原逻辑不计数，
+            # 概况段就成了「全线共设置平面交叉0处、道口搭接0处，合计23处」的自相矛盾
+            # 表述（村道项目实测）。表本身是「平面交叉工程数量表」，列出的即为平面交叉。
+            stats["plane_count"] += 1
 
         if "机耕道" in road:
             stats["jigengdao_count"] += 1
@@ -597,19 +602,30 @@ def parse_xlsx(path, sheet=None):
         if "序号" not in headers:
             # 表头识别：任一行出现"序号"且含"中心桩号"或"桩号"列名即视为表头行
             for ci, v in enumerate(vals):
-                if v in ("序号", "中心桩号", "桩号", "位置", "交叉类型", "交叉形式",
-                         "连接方式", "与本项目建前后关系"):
-                    headers[v] = ci
-                elif v.startswith("被交叉路线") or v.startswith("被交道路"):
+                # 2026-09-09 修（栋哥定：第9章数据以 S6-2 平面交叉工程数量表为准）：
+                # 该表表头**列内含空格**（「交 角（度）」「加辅转角圆曲线半径    （m）」），
+                # 原判等/startswith 全部落空 → 交角、被交等级、加铺转角半径全空 →
+                # 村道项目 23 处交叉 × 5 列 = 115 个「？」。先去空白再匹配。
+                vv = re.sub(r"\s+", "", v)
+                if vv in ("序号", "中心桩号", "桩号", "位置", "交叉类型", "交叉形式",
+                          "连接方式", "与本项目建前后关系"):
+                    headers[vv] = ci
+                # S6-2 表头为「被交叉公路的等级」（原规则只认"被交叉路线/被交道路"→ 漏）
+                elif (vv.startswith("被交叉路线") or vv.startswith("被交道路")
+                      or vv.startswith("被交叉公路")):
                     # 2026-09-02 修：实际表头为「被交叉路线\n(等级)」（列内换行，
                     # 如 S6-2-1 工程数量表 K线 r3 第9列），精确判等恒不匹配 →
                     # road 全空 → md 输出 52 个「？」并登记 53 条待补清单。
                     # 此前误判为"设计文件缺数据"，实际数据完整（国道G655二级 等）。
                     headers["被交叉路线"] = ci
-                elif v.startswith("岔道宽度"):
+                # S6-2 无「岔道宽度」列，只有「被交路路基宽度（m）」——被交路即岔道
+                # （乡村道路/等外路接入段），按栋哥"以 S6-2 为准"取该列填入。
+                elif vv.startswith("岔道宽度") or vv.startswith("被交路路基宽度"):
                     headers["岔道宽度"] = ci
-                elif v.startswith("交角") or v.startswith("交叉角度"):
+                elif vv.startswith("交角") or vv.startswith("交叉角度"):
                     headers.setdefault("交角", ci)
+                elif vv.startswith("加铺转角圆曲线半径") or vv.startswith("加辅转角圆曲线半径"):
+                    headers["加铺转角半径"] = ci
             if "序号" in headers and ("中心桩号" in headers or "桩号" in headers):
                 continue
         # 数据行：以序号开头且为数字；跳过列号辅助行（交叉类型列为纯数字）
@@ -623,12 +639,17 @@ def parse_xlsx(path, sheet=None):
             type_val = get("交叉类型", "交叉形式")
             if type_val and re.fullmatch(r'\d+(?:\.\d+)?', type_val):
                 continue
+            # S6-2「平面交叉工程数量表」无「连接方式」列，但有「加铺转角圆曲线半径（m）」
+            # ——该列有值即设计文件明示按**加铺转角**处理，据实填（非推断、非编造）。
+            _connect = get("连接方式", "与本项目建前后关系")
+            if not _connect and get("加铺转角半径"):
+                _connect = "加铺转角"
             rows.append({
                 "seq": get("序号"),
                 "station": get("中心桩号", "桩号"),
                 "side": get("位置"),
                 "type": get("交叉类型", "交叉形式"),
-                "connect": get("连接方式", "与本项目建前后关系"),
+                "connect": _connect,
                 "width": get("岔道宽度"),
                 "angle": get("交角", "交叉角度"),
                 "road": get("被交叉路线", "被交道路"),
