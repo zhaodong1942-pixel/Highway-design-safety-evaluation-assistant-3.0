@@ -118,6 +118,9 @@
           ul.appendChild(li);
         });
       }
+      // 上传/删除文件后同步刷新生成按钮可用性（此前靠 refreshGenButtons 的
+      // 无限递归轮询"顺带"完成，轮询已移除，须显式调用）
+      refreshGenButtons();
     } catch (e) { /* 忽略 */ }
   }
 
@@ -181,6 +184,10 @@
     dxBtn.disabled = flag;
     mdBtn.classList.toggle("generating", flag);
     dxBtn.classList.toggle("generating", flag);
+    // 置灰期间给出悬停说明；恢复后由 refreshGenButtons() 重设各自的业务提示
+    const tip = flag ? "任务执行中，请稍候…" : "";
+    mdBtn.title = tip;
+    dxBtn.title = tip;
   }
 
   // ---- 阶段1：生成分章 Markdown ----
@@ -296,7 +303,10 @@
       const badge = $("#chapterBadge");
       if (badge) badge.textContent = cnt + "/12" + (stale ? " ⚠ 资料已更新" : "");
     } catch (e) { /* 忽略 */ }
-    refreshGenButtons();
+    // 注意（2026-09-09 修）：此处**不得**再调用自身——曾有无条件递归导致页面打开后
+    // 无限轮询 /api/project/{pid}（每轮一次 HTTP + 服务端读盘）。按钮状态改为纯
+    // 事件驱动刷新：init / 上传完成（refreshUploadSummary）/ 两个生成动作的
+    // try 与 finally 中各调一次。
   }
 
   function setProgress(pct, text) {
