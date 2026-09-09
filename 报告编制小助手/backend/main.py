@@ -6,13 +6,14 @@
 import json
 import os
 import sys
+import threading
 import traceback
 import zipfile
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, BASE)
 
-from fastapi import FastAPI, File, Form, UploadFile
+from fastapi import FastAPI, File, Form, Path, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 import uvicorn
@@ -27,6 +28,13 @@ app = FastAPI(title="公路项目安全性评价报告编制小助手")
 
 # 前端 HTML/JS/CSS 强制不缓存：避免字段新增/调整后浏览器仍读旧版（2026-08-19 栋哥反馈公路等级字段不显示）
 _NO_CACHE = {"Cache-Control": "no-cache, no-store, must-revalidate", "Pragma": "no-cache", "Expires": "0"}
+
+
+# pid 白名单（2026-09-09 收尾）：pid 直接参与路径拼接
+# （storage.project_root = DATA_DIR/pid），显式限制为「数字/字母/下划线/短横线」，
+# 杜绝 "../" 之类的路径穿越。此前仅依赖各接口 get_meta() 的未注册校验（隐式），
+# 现加一层入口约束（显式防御）；storage.new_project() 生成的 pid 天然符合该格式。
+_PID_PATTERN = r"^[A-Za-z0-9_-]{1,64}$"
 
 
 class NoCacheStaticFiles(StaticFiles):
@@ -84,7 +92,7 @@ def create_project():
 
 
 @app.get("/api/project/{pid}")
-def project_status(pid: str):
+def project_status(pid: str = Path(..., pattern=_PID_PATTERN)):
     meta = storage.get_meta(pid)
     if not meta:
         return JSONResponse({"error": "项目会话不存在"}, status_code=404)
@@ -111,7 +119,7 @@ def list_projects():
 
 # ---------------- 文件上传 ----------------
 @app.post("/api/upload")
-async def upload_files(pid: str = Form(...), category: str = Form(...),
+async def upload_files(pid: str = Form(..., pattern=_PID_PATTERN), category: str = Form(...),
                        files: list[UploadFile] = File(...)):
     meta = storage.get_meta(pid)
     if not meta:
@@ -186,9 +194,27 @@ def _prepare_context(pid, form):
     return files, data, v85_result, root, md_dir, out_dir, skill_dir
 
 
+# ---------------- 生成并发保护 ----------------
+# 按 pid 的互斥锁：同一项目的生成任务串行执行，避免并行写 md/ 与 output/ 导致产物损坏。
+# 服务为单进程 uvicorn（无 --workers），进程内锁即足够；锁对象常驻内存，不做清理
+# （pid 数量有限，且每个 Lock 仅几十字节）。
+_GEN_LOCKS = {}
+_GEN_LOCKS_GUARD = threading.Lock()
+
+
+def _gen_lock(pid):
+    """取（必要时创建）该 pid 的生成互斥锁。"""
+    with _GEN_LOCKS_GUARD:
+        lk = _GEN_LOCKS.get(pid)
+        if lk is None:
+            lk = threading.Lock()
+            _GEN_LOCKS[pid] = lk
+        return lk
+
+
 # ---------------- 一键生成 ----------------
 @app.post("/api/generate")
-def generate(pid: str = Form(...), form_json: str = Form("{}")):
+def generate(pid: str = Form(..., pattern=_PID_PATTERN), form_json: str = Form("{}")):
     meta = storage.get_meta(pid)
     if not meta:
         return JSONResponse({"error": "项目会话不存在"}, status_code=404)
@@ -213,6 +239,13 @@ def generate(pid: str = Form(...), form_json: str = Form("{}")):
     def progress(msg, ratio=0.5):
         storage.set_meta(pid, progress=msg, progress_ratio=ratio)
 
+    # 并发保护（2026-09-09 收尾）：同一 pid 的两个生成请求会同时写 md/ 与 output/，
+    # 相互覆盖导致产物损坏且**无任何报错**（实测基准项目 1,657,671 B → 1,650,918 B）。
+    # 网页端双击"一键生成"必然触发，故按 pid 互斥：后来的请求直接返回 409。
+    lock = _gen_lock(pid)
+    if not lock.acquire(blocking=False):
+        return JSONResponse({"error": "该项目正在生成中，请等待当前任务完成后再试"},
+                            status_code=409)
     try:
         # 1+2. 解析表单、提取基础数据、V85 计算（两阶段共用）
         progress("解析基础资料…", 0.15)
@@ -314,11 +347,13 @@ def generate(pid: str = Form(...), form_json: str = Form("{}")):
         traceback.print_exc()
         storage.set_meta(pid, status="error")
         return JSONResponse({"error": "生成失败：%s" % traceback.format_exc(limit=3)}, status_code=500)
+    finally:
+        lock.release()
 
 
 # ---------------- 两阶段生成：分章 Markdown（阶段1） ----------------
 @app.post("/api/generate_chapters")
-def generate_chapters(pid: str = Form(...), form_json: str = Form("{}"),
+def generate_chapters(pid: str = Form(..., pattern=_PID_PATTERN), form_json: str = Form("{}"),
                             force: bool = Form(False)):
     """阶段1：仅生成 12 章分章 md + MDSS 校验，不合并、不生成 DOCX。
 
@@ -341,6 +376,11 @@ def generate_chapters(pid: str = Form(...), form_json: str = Form("{}"),
     def progress(msg, ratio=0.5):
         storage.set_meta(pid, progress=msg, progress_ratio=ratio)
 
+    # 并发保护：同 /api/generate，避免并行写 md/ 相互覆盖
+    lock = _gen_lock(pid)
+    if not lock.acquire(blocking=False):
+        return JSONResponse({"error": "该项目正在生成中，请等待当前任务完成后再试"},
+                            status_code=409)
     try:
         # 缓存命中检查
         ready, stale, upver = storage.get_chapters_ready(pid)
@@ -371,11 +411,13 @@ def generate_chapters(pid: str = Form(...), form_json: str = Form("{}"),
         storage.set_meta(pid, status="error", progress="分章生成失败")
         return JSONResponse({"error": "分章生成失败：%s" % traceback.format_exc(limit=3)},
                             status_code=500)
+    finally:
+        lock.release()
 
 
 # ---------------- 两阶段生成：完整报告（阶段2：合并 + DOCX） ----------------
 @app.post("/api/assemble_docx")
-def assemble_docx(pid: str = Form(...)):
+def assemble_docx(pid: str = Form(..., pattern=_PID_PATTERN)):
     """阶段2：读取已生成的分章 md → 合并全文 MD → DOCX（模板基底）→ ZIP。
 
     边界：分章未全部生成 → 400；基础资料已更新（版本失效）→ 409。
@@ -401,6 +443,11 @@ def assemble_docx(pid: str = Form(...)):
     project_name = meta.get("project_name") or form.get("project_name") or "公路项目"
     md_files = [ready[str(no)]["path"] for no in range(1, 13)]
 
+    # 并发保护：同 /api/generate，避免并行写 output/ 导致 docx/zip 损坏
+    lock = _gen_lock(pid)
+    if not lock.acquire(blocking=False):
+        return JSONResponse({"error": "该项目正在生成中，请等待当前任务完成后再试"},
+                            status_code=409)
     try:
         # 1. 从分章 md 重建章节列表（严格按第1~12章顺序）
         ch_results = []
@@ -473,6 +520,8 @@ def assemble_docx(pid: str = Form(...)):
         storage.set_meta(pid, status="error", progress="完整报告生成失败")
         return JSONResponse({"error": "完整报告生成失败：%s" % traceback.format_exc(limit=3)},
                             status_code=500)
+    finally:
+        lock.release()
 
 
 def _parse_end_stake(s):
@@ -506,7 +555,7 @@ def _route_length_m(s):
 
 # ---------------- 下载 ----------------
 @app.get("/api/download/{pid}")
-def download(pid: str, kind: str = "docx", chapter: str = ""):
+def download(pid: str = Path(..., pattern=_PID_PATTERN), kind: str = "docx", chapter: str = ""):
     meta = storage.get_meta(pid)
     if not meta:
         return JSONResponse({"error": "项目会话不存在"}, status_code=404)
