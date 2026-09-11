@@ -1,0 +1,258 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>公路项目安全性评价报告编制小助手（离线版）</title>
+<meta name="theme-color" content="#1f4e79">
+<link rel="manifest" href="./manifest.json">
+<link rel="icon" href="./icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="./icon-192.png">
+<link rel="stylesheet" href="./css/style.css">
+</head>
+<body>
+<div id="app">
+  <!-- 顶部 Banner -->
+  <header class="banner">
+    <div class="banner-inner">
+      <p class="en-title">ROAD SAFETY REPORT WORKBENCH</p>
+      <h1 class="zh-title">公路项目安全性评价报告编制小助手</h1>
+      <p class="banner-desc">从设计说明和数据表格出发，逐章生成可追溯的 Markdown 文件，并汇总形成可编辑的安全性评价报告。</p>
+      <span class="banner-tag">离线版 · 计算全部在本机浏览器内完成，不联网、不上传</span>
+      <span class="banner-tag">计算依据：《公路项目安全性评价规范》(JTG B05—2015)</span>
+    </div>
+  </header>
+
+  <!-- 流程指示条 -->
+  <nav class="steps">
+    <div class="step"><b>1</b><span class="step-title">填写信息</span><span class="step-sub">项目与咨询单位</span></div>
+    <div class="step"><b>2</b><span class="step-title">准备资料</span><span class="step-sub">说明与数据表</span></div>
+    <div class="step"><b>3</b><span class="step-title">生成章节</span><span class="step-sub">12 个章节 MD</span></div>
+    <div class="step"><b>4</b><span class="step-title">汇总报告</span><span class="step-sub">DOCX + MD 成果</span></div>
+  </nav>
+
+  <!-- 引擎状态条（离线版新增） -->
+  <div class="engine-bar" id="engineBar">
+    <span class="engine-dot" id="engineDot"></span>
+    <span class="engine-text" id="engineText">正在加载离线计算引擎…</span>
+    <span class="engine-progress"><span id="engineFill"></span></span>
+  </div>
+
+  <main class="main">
+    <!-- ========== ① 项目基本信息 ========== -->
+    <section class="card">
+      <div class="card-head">
+        <span class="card-num">1</span>
+        <div>
+          <h2 class="card-title">项目基本信息</h2>
+          <p class="card-sub">信息将写入报告封面、总汇编和成果文件名。</p>
+        </div>
+      </div>
+      <form id="projectForm" class="form-row">
+        <label class="field">
+          <span>项目名称</span>
+          <input type="text" id="f_project_name" placeholder="请输入项目名称" />
+        </label>
+        <label class="field">
+          <span>咨询单位名称</span>
+          <input type="text" id="f_consultant" placeholder="请输入咨询单位名称" />
+        </label>
+        <label class="field">
+          <span>报告编制日期</span>
+          <input type="text" id="f_report_date" placeholder="如：2026年8月10日" />
+        </label>
+        <label class="field">
+          <span>设计速度（km/h）</span>
+          <select id="f_design_speed">
+            <option value="">请选择设计速度</option>
+            <option value="80">80</option>
+            <option value="60">60</option>
+            <option value="40">40</option>
+            <option value="30">30</option>
+            <option value="20">20</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>公路等级</span>
+          <select id="f_road_class">
+            <option value="一级公路">一级公路</option>
+            <option value="二级公路" selected>二级公路</option>
+            <option value="三级公路">三级公路</option>
+            <option value="四级公路">四级公路</option>
+          </select>
+        </label>
+        <label class="field">
+          <span>评价阶段</span>
+          <select id="f_eval_stage">
+            <option value="施工图设计阶段">施工图设计阶段</option>
+            <option>初步设计阶段</option>
+            <option>工可阶段</option>
+          </select>
+        </label>
+      </form>
+      <div class="form-actions">
+        <button type="button" class="btn-secondary" id="btnToggleExtra">更多信息（可选）</button>
+        <button type="button" class="btn-primary" id="btnConfirmInfo">确认项目信息</button>
+      </div>
+
+      <!-- 折叠：扩展字段（栋哥 2026-08-20：2 排 × 3 列共 6 个信息，项目号移到最后） -->
+      <div id="extraFields" class="extra-fields hidden">
+        <div class="form-row">
+          <label class="field"><span>路线全长（km）</span>
+            <input type="number" id="f_route_length" step="0.001" placeholder="如：27.270" />
+          </label>
+          <label class="field"><span>起点桩号</span>
+            <input type="text" id="f_start_stake" placeholder="如：K0+000" />
+          </label>
+          <label class="field"><span>终点桩号</span>
+            <input type="text" id="f_end_stake" placeholder="如：K27+227.319" />
+          </label>
+        </div>
+        <div class="form-row">
+          <label class="field"><span>远景交通量（pcu/d）</span>
+            <input type="number" id="f_traffic_volume" placeholder="如：7310" />
+          </label>
+          <label class="field"><span>评价工作起止</span>
+            <input type="text" id="f_work_time" placeholder="如：2026年4月—2026年7月" />
+          </label>
+          <label class="field"><span>项目号（封面右上角）</span>
+            <input type="text" id="f_project_no" placeholder="如：260309" />
+          </label>
+        </div>
+      </div>
+    </section>
+
+    <!-- ========== ② 基础资料上传 ========== -->
+    <section class="card">
+      <div class="card-head">
+        <span class="card-num">2</span>
+        <div>
+          <h2 class="card-title">基础资料上传</h2>
+          <p class="card-sub">选择文件后将显示名称；系统只处理本次上传的文件。</p>
+        </div>
+      </div>
+      <div class="upload-row">
+        <div class="upload-card" data-cat="doc">
+          <h3>设计说明</h3>
+          <p class="upload-desc">支持 DOCX（老版 .doc 请先另存为 .docx），可一次选择多份。</p>
+          <button class="btn-upload" data-cat="doc">选择说明文件</button>
+          <input type="file" class="file-input" data-cat="doc" accept=".docx" multiple hidden>
+          <p class="upload-state" data-state="doc">尚未选择文件</p>
+        </div>
+        <div class="upload-card" data-cat="table">
+          <h3>数据表格</h3>
+          <p class="upload-desc">支持 XLSX（老版 .xls 请先另存为 .xlsx），可一次选择多份。</p>
+          <button class="btn-upload" data-cat="table">选择数据表格</button>
+          <input type="file" class="file-input" data-cat="table" accept=".xlsx" multiple hidden>
+          <p class="upload-state" data-state="table">尚未选择文件</p>
+        </div>
+      </div>
+
+      <!-- 折叠：更多资料 -->
+      <div class="form-actions">
+        <button type="button" class="btn-secondary" id="btnToggleMore">更多资料（可选）</button>
+      </div>
+      <div id="moreFiles" class="extra-fields hidden">
+        <div class="upload-row">
+          <div class="upload-card" data-cat="template">
+            <h3>通用模板</h3>
+            <p class="upload-desc">通用模板 .docx（章节目录结构来源）。</p>
+            <button class="btn-upload" data-cat="template">选择模板</button>
+            <input type="file" class="file-input" data-cat="template" accept=".doc,.docx" hidden>
+            <p class="upload-state" data-state="template">尚未选择文件</p>
+          </div>
+          <div class="upload-card" data-cat="skill">
+            <h3>分章技能文档</h3>
+            <p class="upload-desc">10 个分章技能 zip/md（增强评价要点）。</p>
+            <button class="btn-upload" data-cat="skill">选择技能</button>
+            <input type="file" class="file-input" data-cat="skill" accept=".zip,.md" multiple hidden>
+            <p class="upload-state" data-state="skill">尚未选择文件</p>
+          </div>
+        </div>
+      </div>
+
+      <!-- 上传汇总 -->
+      <div id="uploadSummary" class="upload-summary hidden">
+        <p class="upload-summary-title">已上传 <span id="uploadCount">0</span> 份文件：</p>
+        <ul id="fileNames" class="file-names"></ul>
+      </div>
+    </section>
+
+    <!-- ========== ③ 生成与汇总 ========== -->
+    <section class="card">
+      <div class="card-head">
+        <span class="card-num">3</span>
+        <div>
+          <h2 class="card-title">生成与汇总</h2>
+          <p class="card-sub">可先生成章节检查，也可直接一键生成全部报告成果。</p>
+        </div>
+      </div>
+
+      <div class="info-banner">
+        <p>必须先上传基础资料才能生成报告。未选择文件时，系统不会读取项目目录中的任何默认资料。</p>
+      </div>
+      <div class="info-banner warn">
+        <p>运行速度结果按附录 B 生成基础模型；缺少 B.4.9～B.4.11 或附录 C 输入时，报告保留"待补充/预核查"，不会伪造最终符合性结论。</p>
+      </div>
+
+      <div class="gen-row">
+        <div class="gen-card">
+          <h3>分章 Markdown <span class="badge" id="chapterBadge">0/12</span></h3>
+          <p>生成 12 个独立章节、一个总汇编，并打包下载。</p>
+          <button class="btn-gen md" id="btnGenMd" disabled title="请先上传基础资料">
+            <span class="btn-label">生成 MD 文件</span>
+            <span class="btn-sub">按章核查、便于人工修订</span>
+          </button>
+        </div>
+        <div class="gen-card">
+          <h3>完整评价报告</h3>
+          <p>一次生成 DOCX 报告、MD 总汇编及分章压缩包。</p>
+          <button class="btn-gen docx" id="btnGenDocx" disabled title="分章尚未生成，请先点击「分章 Markdown」">
+            <span class="btn-label">一键生成安全性评价报告</span>
+            <span class="btn-sub">DOCX + MD 汇总交付</span>
+          </button>
+        </div>
+      </div>
+
+      <div id="progressArea" class="progress-area hidden">
+        <div class="progress-bar"><div class="progress-fill" id="progressFill"></div></div>
+        <p class="progress-text" id="progressText">准备中…</p>
+      </div>
+
+      <div id="resultArea" class="result-area hidden">
+        <h3 class="result-title">✅ 生成完成</h3>
+        <div class="result-downloads">
+          <a class="btn-result primary" id="dlDocx" href="#">📘 下载 Word 报告（.docx）</a>
+          <a class="btn-result" id="dlFullMd" href="#">📝 下载全文 Markdown</a>
+        </div>
+        <div class="v85-note" id="v85Note"></div>
+        <details class="chapters-detail">
+          <summary>各章节 md 源文件（点击展开下载）</summary>
+          <ul id="chapterList" class="chapter-list"></ul>
+        </details>
+      </div>
+
+      <div id="errorArea" class="error-area hidden"></div>
+    </section>
+
+    <p class="footer-disclaimer">生成成果为报告编制初稿；正式报送前应由具备相应资质的评价人员结合全套设计文件、现场调查及规范原文复核签认。</p>
+  </main>
+
+  <!-- 状态点 -->
+  <span id="serverDot" class="server-dot"></span>
+</div>
+<script src="./js/pyodide_bridge.js"></script>
+<script src="./js/api-offline.js"></script>
+<script src="./js/app.js"></script>
+<script>
+  // Service Worker：离线缓存（首开联网拉取一次，之后断网可用）
+  if ("serviceWorker" in navigator) {
+    window.addEventListener("load", function () {
+      navigator.serviceWorker.register("./sw.js").catch(function (e) {
+        console.warn("Service Worker 注册失败（不影响本次使用）:", e);
+      });
+    });
+  }
+</script>
+</body>
+</html>
