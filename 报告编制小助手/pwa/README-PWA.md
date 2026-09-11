@@ -40,7 +40,8 @@
     ├── pywheels/                # 纯 Python wheel（本地安装，不连 PyPI）
     │   └── manifest.json        # 安装顺序清单
     ├── engine_files.json        # 引擎源码注入清单（44 个文件，build_pwa.py 生成）
-    ├── serve.py / server.js     # 本地静态服务（Python / Node 两种兜底）
+    ├── serve.py / server.js     # 本地静态服务（Python / Node 两种兜底，仅绑 127.0.0.1）
+    ├── serve_cloud.py           # 云端/局域网入口（0.0.0.0 + $PORT + keep-alive，见 §8）
     └── 启动离线版.bat            # Windows 一键启动（自动选端口 + 开浏览器）
 ```
 
@@ -128,11 +129,40 @@ python tools/build_pwa.py --sync-frontend  # 若 frontend/js/app.js 有更新，
 
 ## 8. 部署与分享
 
-- **本机/局域网**：`python serve.py` 起服务，同事访问 `http://<你的IP>:8080`。
-- **公网链接**：把 `pwa/` 目录整体部署到任意静态托管（如 CloudStudio），把链接发给同事即可。
-- **完全无网环境**：把 `pwa/` 整个目录拷进 U 盘/压缩包，对方用系统浏览器打开 `index.html`
-  （建议经本地 http 服务访问以获得完整的 PWA 与 WASM 能力）。
-- 更新：改 `pwa/` 内文件后刷新即可；若浏览器仍读旧版，改 `sw.js` 里的 `CACHE` 版本号（当前 `highway-report-offline-v1`）。
+### 8.1 公网链接（静态托管 / CloudStudio）
+
+站点是**纯静态**的：无后端、无构建步骤，把 `pwa/` 整体作为站点根发布即可。仓库内附了云端专用入口 `serve_cloud.py`：
+
+```bash
+PORT=3000 python serve_cloud.py    # 监听 0.0.0.0:$PORT；已注册 .wasm/.ttf/.whl 的 MIME
+```
+
+与本地版 `serve.py` 的差异，正是托管环境要求的几点：
+
+| 项 | `serve.py`（本地） | `serve_cloud.py`（云端） |
+|----|------------------|------------------------|
+| 绑定地址 | `127.0.0.1` | `0.0.0.0`（平台硬性要求） |
+| 端口 | 自动探测 8080–8099 | 读环境变量 `PORT` |
+| 浏览器 | 自动打开 | 不打开 |
+| 协议 | HTTP/1.0 | HTTP/1.1 + keep-alive（首屏要连取 wasm、stdlib 与多个 wheel，逐连接开销明显） |
+| 缓存头 | 默认 | 静态资源 `max-age=604800`，入口与 `sw.js` 强制 `no-store` |
+
+托管平台侧的三条硬要求：
+
+1. 启动命令指向 `python serve_cloud.py`，进程监听平台注入的 `PORT`。
+2. **必须 HTTPS**——Service Worker 与「安装到桌面」在非安全上下文下不可用。
+3. `.wasm` 必须返回 `application/wasm`。`serve_cloud.py` 已显式注册；若换 Nginx 需自行补
+   `types { application/wasm wasm; }`，否则 Pyodide 会退化为 `WebAssembly.instantiate` 慢路径（能跑，但多告警且更慢）。
+
+> **首开较慢属正常**：约 39 MB 资源要在首次访问时拉进浏览器缓存，视网速约 10–60 s；此后刷新与断网都走 SW 缓存。
+
+### 8.2 其他方式
+
+- **本机自用**：`python serve.py`（或双击 `启动离线版.bat`），只监听 `127.0.0.1`，仅本机可访问。
+- **局域网共享**：改用 `PORT=8080 python serve_cloud.py`，同事访问 `http://<你的IP>:8080`。
+- **完全无网环境**：把 `pwa/` 整个目录拷进 U 盘/压缩包，对方经本地 http 服务打开（直接双击 `index.html`
+  走 `file://` 协议会拿不到 Worker 与 SW 能力）。
+- **更新已发布版本**：改 `pwa/` 内文件后重新发布即可；若浏览器仍读旧版，改 `sw.js` 里的 `CACHE` 版本号（当前 `highway-report-offline-v1`）。
 
 ## 9. 已知限制
 
