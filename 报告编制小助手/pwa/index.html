@@ -20,6 +20,15 @@
       <p class="banner-desc">从设计说明和数据表格出发，逐章生成可追溯的 Markdown 文件，并汇总形成可编辑的安全性评价报告。</p>
       <span class="banner-tag">离线版 · 计算全部在本机浏览器内完成，不联网、不上传</span>
       <span class="banner-tag">计算依据：《公路项目安全性评价规范》(JTG B05—2015)</span>
+
+      <!-- 引擎状态条（离线版新增）
+           位置：页头内部、「计算依据」标签下方、流程指示条（.steps）上方。
+           仅调整 DOM 位置；JS 通过 id 原地取值，交互逻辑不受影响。 -->
+      <div class="engine-bar" id="engineBar">
+        <span class="engine-dot" id="engineDot"></span>
+        <span class="engine-text" id="engineText">正在加载离线计算引擎…</span>
+        <span class="engine-progress"><span id="engineFill"></span></span>
+      </div>
     </div>
   </header>
 
@@ -30,13 +39,6 @@
     <div class="step"><b>3</b><span class="step-title">生成章节</span><span class="step-sub">12 个章节 MD</span></div>
     <div class="step"><b>4</b><span class="step-title">汇总报告</span><span class="step-sub">DOCX + MD 成果</span></div>
   </nav>
-
-  <!-- 引擎状态条（离线版新增） -->
-  <div class="engine-bar" id="engineBar">
-    <span class="engine-dot" id="engineDot"></span>
-    <span class="engine-text" id="engineText">正在加载离线计算引擎…</span>
-    <span class="engine-progress"><span id="engineFill"></span></span>
-  </div>
 
   <main class="main">
     <!-- ========== ① 项目基本信息 ========== -->

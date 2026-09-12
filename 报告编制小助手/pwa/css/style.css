@@ -437,36 +437,54 @@ body {
   .form-row, .upload-row, .gen-row, .chapter-list { grid-template-columns: 1fr; }
   .zh-title { font-size: 24px; }
 }
-/* ===== 离线版：引擎状态条（PWA 新增，不改变原布局） ===== */
+/* ===== 离线版：引擎状态条（PWA 新增） =====
+   位置：.banner-inner 内部、「计算依据」标签下方、.steps 上方。
+   视觉：改用与相邻两个 .banner-tag 徽标同一套「半透明玻璃」语言
+         （半透明白底 + 1px 半透明白描边 + backdrop-filter 模糊 + 白字），
+         让它融进深蓝页头，而不是在页头里嵌一张独立白卡片。
+   ⚠️ 深色底适配：原 --text-2 灰字 / --green 绿点 / --accent 青进度条在深蓝上
+      对比度不足或与底色同色隐形，故三处颜色均改为深色底专版取值。
+   布局（flex 一行 / 圆点 / 文本 / 进度条 / 间距）与三态切换逻辑完全不变。 */
 .engine-bar {
   display: flex; align-items: center; gap: 10px;
-  max-width: 1100px; margin: -16px auto 16px;
+  margin: 18px 0 0;
   padding: 9px 18px;
-  background: var(--card);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  box-shadow: var(--shadow);
-  font-size: 13px; color: var(--text-2);
+  /* .08 而非 .banner-tag 的 .12：页头是斜向渐变、右端明显更亮，
+     实测 .12 时条体右端白字对比度仅 4.22:1（低于 AA 的 4.5）。
+     降到 .08 后最坏处回到 4.5 以上；玻璃观感由描边 + 模糊主导，肉眼几乎无差。 */
+  background: rgba(255, 255, 255, .08);
+  border: 1px solid rgba(255, 255, 255, .25);
+  border-radius: 20px;
+  -webkit-backdrop-filter: blur(4px);
+  backdrop-filter: blur(4px);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .10);
+  font-size: 13px;
+  /* 白字与 .banner-tag 一致。text-shadow 是渐变页头的保险：页头右端明显更亮，
+     文案越长越靠亮区；阴影不改变 WCAG 比值，但能保证长文案（如 err 态的报错详情）不糊。 */
+  color: #fff;
+  text-shadow: 0 1px 2px rgba(13, 45, 60, .35);
 }
 .engine-dot {
   flex: 0 0 auto;
   width: 9px; height: 9px; border-radius: 50%;
-  background: var(--text-3);
+  background: rgba(255, 255, 255, .45);
 }
-.engine-bar.loading .engine-dot { background: #d9a13b; animation: enginePulse 1.2s ease-in-out infinite; }
-.engine-bar.ok .engine-dot { background: var(--green); }
-.engine-bar.err .engine-dot { background: #c9432f; }
+.engine-bar.loading .engine-dot { background: #f2c46a; animation: enginePulse 1.2s ease-in-out infinite; }
+.engine-bar.ok .engine-dot { background: #4fd39a; }
+.engine-bar.err .engine-dot { background: #ff6b52; }
 .engine-text { flex: 1 1 auto; }
 .engine-progress {
   flex: 0 0 140px; height: 4px; border-radius: 2px;
-  background: var(--border); overflow: hidden;
+  /* 深色凹槽而非浅白轨道：浅白轨道 + 白色填充实测只有 2.54:1（低于非文本控件 3:1），
+     用户看不出「已走多少」。改为凹陷式深槽后，白填充 vs 深槽实测 5.39:1。 */
+  background: rgba(0, 0, 0, .18); overflow: hidden;
 }
 .engine-progress > span {
   display: block; height: 100%; width: 0;
-  background: var(--accent); transition: width .3s ease;
+  background: rgba(255, 255, 255, .92); transition: width .3s ease;
 }
 @keyframes enginePulse { 0%,100% { opacity: 1; } 50% { opacity: .35; } }
 @media (max-width: 900px) {
-  .engine-bar { margin: -8px 12px 16px; }
+  .engine-bar { margin: 14px 0 0; }
   .engine-progress { flex-basis: 80px; }
 }
