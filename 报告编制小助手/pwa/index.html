@@ -8,7 +8,11 @@
 <link rel="manifest" href="./manifest.json">
 <link rel="icon" href="./icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="./icon-192.png">
-<link rel="stylesheet" href="./css/style.css">
+<!-- ⚠️ 版本参数不可省：style.css 属于「HTTP 缓存 max-age=7 天 + EdgeOne CDN 缓存 + SW Cache-First」
+     三层长缓存资源，URL 不变则改了样式用户也拿不到新 CSS（曾因此出现新 HTML + 旧 CSS
+     混搭，旧版 .engine-bar 的 margin:-16px 负边距把提示条叠到页头徽标上）。
+     每次修改 style.css，必须同步递增此处的 v 值，并同步更新 sw.js 的 CACHE 版本与 SHELL 引用。 -->
+<link rel="stylesheet" href="./css/style.css?v=20260912">
 </head>
 <body>
 <div id="app">

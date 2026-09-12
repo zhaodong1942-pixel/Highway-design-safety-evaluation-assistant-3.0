@@ -5,14 +5,20 @@
  *   - 其他静态资源（wasm / wheel / 引擎源码 / 字体 / 模板 / css / 图标）走 **Cache-First**：
  *     首次联网拉取后进缓存，之后断网可用（这些大文件不常变）。
  *   - 跨域请求不缓存：本应用运行期零第三方 CDN 依赖。
+ *
+ * ⚠️ CSS 变更约定（2026-09-12 教训）：css 走 Cache-First，URL 不变就永远命中旧缓存
+ *    （SW Cache API → 浏览器 HTTP 缓存 → EdgeOne CDN 三层都长缓存）。
+ *    每次修改 style.css 必须：① index.html 的 <link> v 值 +1；② 本文件 CACHE 版本 +1；
+ *    ③ SHELL 里的 style.css 引用改成同样的 v 值。
  */
 "use strict";
 
-const CACHE = "highway-report-offline-v1";
+/* v2：index.html 已改用 style.css?v=20260912，升级缓存名以清除 v1 中的旧 CSS 引用 */
+const CACHE = "highway-report-offline-v2";
 const SHELL = [
   "./",
   "./index.html",
-  "./css/style.css",
+  "./css/style.css?v=20260912",
   "./js/app.js",
   "./js/pyodide_bridge.js",
   "./js/pyodide_worker.js",
