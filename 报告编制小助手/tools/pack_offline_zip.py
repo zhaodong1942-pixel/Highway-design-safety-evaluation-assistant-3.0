@@ -31,9 +31,17 @@ DEFAULT_OUTDIR = os.path.join(
     os.path.dirname(os.path.dirname(PROJ)), "离线版发布"
 )  # .../公路项目安全性评价报告编制小助手2.0/离线版发布
 
-EXCLUDE_DIRS = {"__pycache__", ".pytest_cache"}
+EXCLUDE_DIRS = {"__pycache__", ".pytest_cache", "_sample"}
 EXCLUDE_SUFFIX = (".pyc", ".pyo", ".log", ".DS_Store")
-EXCLUDE_NAMES = {".DS_Store", "Thumbs.db"}
+EXCLUDE_NAMES = {".DS_Store", "Thumbs.db", "conclusion_result.json"}
+
+# ⛔ 严禁入包：运行期数据与产物。规则与仓库 .gitignore 中「离线版 PWA」一节保持一致，
+#    二者必须同步维护——漏一条就可能把「用户上传的项目资料 / 生成的报告」打进分发包。
+#    典型残留来源：本地跑 tools/smoke_pwa.py 冒烟、或直接双击 serve.py 试跑。
+#      · py/data/、py/backend/data/  ：会话数据（uploads + md + output）
+#      · **/conclusion_result.json   ：第11章技能 --result 默认输出名（含项目名等运行数据）
+#      · _sample/、*.log、__pycache__ ：临时/缓存
+EXCLUDE_REL_PREFIXES = ("pwa/py/data", "pwa/py/backend/data")
 
 
 def excluded(path):
@@ -49,15 +57,25 @@ def excluded(path):
 def collect():
     """返回 [(绝对路径, 归档内相对路径)]，pwa/ 打头。"""
     items = []
+    skipped_sensitive = []
     for dp, dns, fns in os.walk(SRC):
         dns[:] = [d for d in dns if d not in EXCLUDE_DIRS]
         for fn in sorted(fns):
             fp = os.path.join(dp, fn)
+            arc = "pwa/" + os.path.relpath(fp, SRC).replace(os.sep, "/")
+            if any(arc == p or arc.startswith(p + "/") for p in EXCLUDE_REL_PREFIXES):
+                skipped_sensitive.append(arc)
+                continue
             if excluded(fp):
                 continue
-            arc = "pwa/" + os.path.relpath(fp, SRC).replace(os.sep, "/")
             items.append((fp, arc))
     items.sort(key=lambda x: x[1])
+    if skipped_sensitive:
+        print("[!] 已排除 %d 个运行时会话数据文件（严禁入包）：" % len(skipped_sensitive))
+        for a in skipped_sensitive[:5]:
+            print("      %s" % a)
+        if len(skipped_sensitive) > 5:
+            print("      …其余 %d 个" % (len(skipped_sensitive) - 5))
     return items
 
 
