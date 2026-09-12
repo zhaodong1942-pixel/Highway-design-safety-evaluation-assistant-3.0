@@ -18,7 +18,8 @@
 ├── frontend/                    # 桌面版前端（app.js 与 PWA 共用）
 ├── tools/
 │   ├── build_pwa.py             # 构建：backend → pwa/py/backend + 重新生成 engine_files.json
-│   └── smoke_pwa.py             # 原生冒烟：不开浏览器验证离线引擎全链路
+│   ├── smoke_pwa.py             # 原生冒烟：不开浏览器验证离线引擎全链路
+│   └── security_check.py        # 安全自检：必需资源可达 + 运维文件不可达（双向断言，见 §8.3）
 └── pwa/                         # ★ 离线版站点根（整个目录可直接拷贝交付）
     ├── index.html               # 入口页（= 桌面版 UI + PWA 头 + 引擎状态条 + 脚本引入）
     ├── manifest.json            # PWA 清单（可「安装到桌面」）
@@ -163,6 +164,31 @@ PORT=3000 python serve_cloud.py    # 监听 0.0.0.0:$PORT；已注册 .wasm/.ttf
 - **完全无网环境**：把 `pwa/` 整个目录拷进 U 盘/压缩包，对方经本地 http 服务打开（直接双击 `index.html`
   走 `file://` 协议会拿不到 Worker 与 SW 能力）。
 - **更新已发布版本**：改 `pwa/` 内文件后重新发布即可；若浏览器仍读旧版，改 `sw.js` 里的 `CACHE` 版本号（当前 `highway-report-offline-v1`）。
+
+### 8.3 安全边界与暴露面收敛（2026-09-12）
+
+**核心结论：用户数据不经过服务器。** 全部解析、计算、成文都在访客浏览器内由 Pyodide/WASM 完成；
+`/api/*` 被 `api-offline.js` 全部拦截并转发到本地 Worker，**根本不存在上传通道**。
+服务端只分发静态资源，即使被入侵也拿不到业务数据——那里没有业务数据。
+
+`serve_cloud.py` 已做最小暴露面收敛（仅影响云端入口，不影响本地 `serve.py`）：
+
+| 加固项 | 实现 |
+|--------|------|
+| 禁用目录列表 | 覆写 `list_directory` → 404，杜绝经 `/py/`、`/js/`、`/pyodide/`、`/pywheels/` 枚举文件树 |
+| 屏蔽运维文件 | 根目录下 `serve.py`、`serve_cloud.py`、`server.js`、`启动离线版.bat`、`README-PWA.md` 一律 404 |
+| 限根目录一级 | 仅拦根目录文件；`py/backend/**` 下的引擎源码是客户端运行必需，必须放行 |
+| 归一化后再判定 | 用 `translate_path` 规范化路径，`/./serve_cloud.py`、`//serve_cloud.py` 等绕过形式同样 404 |
+
+验证：26 项断言全部通过（16 项运行必需资源 200 + 10 项暴露面 404）。
+回归脚本：`python tools/security_check.py <站点URL>`，改完服务端或重新部署后跑一遍即可。
+
+**仍建议在托管平台/边缘侧补齐**（应用层覆盖不到，实测线上当前未返回以下任何响应头）：
+
+- `Strict-Transport-Security` —— 强制 HTTPS，防降级
+- `Content-Security-Policy` —— 建议起点 `default-src 'self'; worker-src 'self'; connect-src 'self'`，
+  `script-src` 需含 `'wasm-unsafe-eval'`（Pyodide 要求），是否还需 `'unsafe-eval'` 需实测微调
+- `X-Content-Type-Options: nosniff`、`Referrer-Policy: no-referrer`、`X-Frame-Options: DENY`
 
 ## 9. 已知限制
 

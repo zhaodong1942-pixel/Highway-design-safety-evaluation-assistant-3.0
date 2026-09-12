@@ -40,9 +40,40 @@ class StaticHandler(SimpleHTTPRequestHandler):
     显式启用 HTTP/1.1 keep-alive：首屏要连续取 wasm + stdlib + 多个 wheel，
     HTTP/1.0 每请求一连接会显著拖慢加载（SimpleHTTPRequestHandler 会正确
     发送 Content-Length，故 HTTP/1.1 是安全的）。
+
+    对外最小暴露面（仅供托管环境，本地用 serve.py）：
+    - 禁用目录列表，避免通过 /py/、/js/ 枚举整棵文件树；
+    - 屏蔽站点根目录下的运维/文档文件，它们不是站点运行必需，不应对外提供。
+      （注意只拦根目录一级：py/backend 下同名 .py 是引擎运行时必需，必须放行。）
     """
 
     protocol_version = "HTTP/1.1"
+
+    # 站点根目录下不对外提供的文件（仅文件名单，不含子目录）
+    BLOCKED_ROOT_FILES = {
+        "serve.py",           # 本地服务脚本
+        "serve_cloud.py",     # 本文件自身：云端服务端实现
+        "server.js",          # 本地 Node 兜底服务
+        "启动离线版.bat",      # Windows 一键启动
+        "README-PWA.md",      # 开发/交付文档
+    }
+
+    def list_directory(self, path):
+        """禁用目录列表：无 index.html 的目录一律 404，不再列出文件清单。"""
+        self.send_error(404, "Not Found")
+        return None
+
+    def send_head(self):
+        """拦截根目录下的运维文件；先规范化路径，防止 /./ 或 // 形式绕过。"""
+        try:
+            fs_path = os.path.normpath(super().translate_path(self.path))
+            root = os.path.normpath(self.directory)
+            if os.path.dirname(fs_path) == root and os.path.basename(fs_path) in self.BLOCKED_ROOT_FILES:
+                self.send_error(404, "Not Found")
+                return None
+        except Exception:
+            pass
+        return super().send_head()
 
     def end_headers(self):
         path = self.path.split("?")[0]
