@@ -58,6 +58,65 @@ class StaticHandler(SimpleHTTPRequestHandler):
         "README-PWA.md",      # 开发/交付文档
     }
 
+    # ------------------------------------------------------------------
+    # 安全响应头（2026-09-12 新增）
+    #
+    # 放在 end_headers() 注入：所有响应（200 静态资源 / 404 / 错误页）最终都要
+    # 经过这里，注入一次即全站生效，且完全不动业务代码。
+    #
+    # 为什么由服务端补：托管网关默认不注入任何安全头（实测两站全缺），
+    # 但实测确认**源站自定义响应头可完整穿透网关**（Cache-Control 等均原样到达），
+    # 因此这几项可以自助补齐，不必等平台。
+    #
+    # 逐项依据：
+    #   X-Content-Type-Options : 本站 Content-Type 全部显式正确
+    #                            （.wasm/.ttf/.whl/.docx 已在下方注册），可安全启用。
+    #   Referrer-Policy        : 全站请求均为同源相对路径、零外部 URL，直接不外发 Referer。
+    #   Permissions-Policy     : 应用为纯 DOM + WASM，不调用任何设备/权限 API
+    #                            （已全文扫描确认），故显式关闭；未列出的能力保持浏览器默认。
+    #   CSP (Report-Only)      : 只观察、不拦截，因此**不会破坏页面**。用于零风险收集
+    #                            真实违规；确认无违规后再改成强制策略。
+    # ------------------------------------------------------------------
+    SECURITY_HEADERS = (
+        ("X-Content-Type-Options", "nosniff"),
+        ("Referrer-Policy", "no-referrer"),
+        (
+            "Permissions-Policy",
+            "accelerometer=(), autoplay=(), camera=(), display-capture=(), "
+            "encrypted-media=(), fullscreen=(), geolocation=(), gyroscope=(), "
+            "magnetometer=(), microphone=(), midi=(), payment=(), "
+            "picture-in-picture=(), publickey-credentials-get=(), "
+            "screen-wake-lock=(), usb=(), xr-spatial-tracking=()",
+        ),
+    )
+
+    # CSP 观察期策略（Content-Security-Policy-Report-Only：任何情况下都不拦截请求）
+    #
+    # ⚠️ 维护注意：script-src 里的哈希对应 index.html 末尾那段内联 Service Worker
+    #    注册脚本。一旦 index.html 被修改，哈希即失效（Report-Only 下只会多出告警，
+    #    不会影响功能，但仍应重算）。重算方式见 README-PWA.md §8；更彻底的方案是把
+    #    该内联脚本外置成独立 .js，从根上免维护。
+    #    这里同时给出 CRLF 与 LF 两个哈希：CSP 规范按解析器归一化后的文本（LF）计算，
+    #    但不同工具链产出的行尾不同，两个都列上可确保策略始终命中（任一匹配即通过）。
+    CSP_REPORT_ONLY = (
+        "default-src 'self'; "
+        "base-uri 'none'; "
+        "object-src 'none'; "
+        "frame-ancestors 'none'; "
+        "form-action 'self'; "
+        "script-src 'self' 'wasm-unsafe-eval' "
+        "'sha256-OfBTyNedj/zPm1VFAwzCjkSdhs0FXi/QU/1fKlra4tI=' "
+        "'sha256-wgcU2HBUAxUvL3cA2fAUzbqkwBfLQGYyMdMKC6v/bFc='; "
+        "style-src 'self'; "
+        "img-src 'self' data: blob:; "
+        "font-src 'self'; "
+        "connect-src 'self'; "
+        "worker-src 'self' blob:; "
+        "child-src 'self' blob:; "
+        "manifest-src 'self'; "
+        "media-src 'self' blob:"
+    )
+
     def list_directory(self, path):
         """禁用目录列表：无 index.html 的目录一律 404，不再列出文件清单。"""
         self.send_error(404, "Not Found")
@@ -75,13 +134,28 @@ class StaticHandler(SimpleHTTPRequestHandler):
             pass
         return super().send_head()
 
+    def send_response(self, code, message=None):
+        """记录状态码：end_headers() 需要据此区分成功响应与错误响应。
+
+        BaseHTTPRequestHandler 的 send_response_only() 不保存状态码，若只看路径
+        决定缓存策略，会给 404（如屏蔽名单命中、文件不存在）也打上 7 天长缓存，
+        进而被 CDN 长期缓存——这正是 2026-09-12 观测到的缓存翻动成因。
+        """
+        self._status_code = code
+        return super().send_response(code, message)
+
     def end_headers(self):
         path = self.path.split("?")[0]
-        if path in ("/", "") or path.endswith((".html", "sw.js")):
+        # 错误响应一律不缓存：既避免 CDN 缓存 404，也保证屏蔽规则即时生效
+        if getattr(self, "_status_code", 200) >= 400 or path in ("/", "") or path.endswith((".html", "sw.js")):
             self.send_header("Cache-Control", "no-cache, no-store, must-revalidate")
         else:
             # pyodide 运行时 / 轮子 / 字体 版本固定，可放心长缓存
             self.send_header("Cache-Control", "public, max-age=604800")
+        # 安全头：对所有响应统一注入（含 404 与错误页）
+        for name, value in self.SECURITY_HEADERS:
+            self.send_header(name, value)
+        self.send_header("Content-Security-Policy-Report-Only", self.CSP_REPORT_ONLY)
         super().end_headers()
 
     def log_message(self, fmt, *args):
