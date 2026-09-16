@@ -32,5 +32,12 @@ node_modules/
 # （含项目名等运行数据，非源码；已提交的历史副本需 git rm --cached 移出版本控制）
 报告编制小助手/backend/engine/skills/conclusion_result.json
 
+# ===== 离线版 PWA：只排除运行产物，源码与离线资产（pyodide/ wheel/ 字体/ 模板）全部入库 =====
+报告编制小助手/pwa/py/data/
+报告编制小助手/pwa/py/backend/data/
+报告编制小助手/pwa/**/conclusion_result.json
+报告编制小助手/pwa/_sample/
+报告编制小助手/pwa/**/*.log
+
 # ===== 本地记忆 / 配置（不入库）=====
 .workbuddy/

@@ -1,2 +1,22 @@
 # 保持 Windows 批处理文件换行符为 CRLF，防止 Git 自动转换导致编码/执行异常
 *.bat text eol=crlf
+
+# ===== 二级制资产显式声明（本机 core.autocrlf=true，避免换行转换损坏二进制）=====
+# 离线版 PWA 的运行时与离线资产
+*.wasm   binary
+*.whl    binary
+*.ttf    binary
+*.otf    binary
+*.png    binary
+*.jpg    binary
+*.jpeg   binary
+*.ico    binary
+*.zip    binary
+*.docx   binary
+*.xlsx   binary
+*.pdf    binary
+
+# 压缩/依赖清单不做语言统计
+报告编制小助手/pwa/pyodide/** linguist-vendored
+报告编制小助手/pwa/pywheels/** linguist-vendored
+报告编制小助手/pwa/py/fonts/** linguist-vendored
