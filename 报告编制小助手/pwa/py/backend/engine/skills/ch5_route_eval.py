@@ -23,6 +23,19 @@ from collections import OrderedDict
 # 60/80 km/h 公路一般不设回头曲线，调用处需分支处理
 SWITCHBACK_GAP = {40: 200, 30: 150, 20: 100}
 
+# 回头曲线**可选用设计速度**（D20-2017 第7.10.3 条 / 表7.10.3）：主线设计速度 → 可选用档位
+# ⚠ 2026-09-16 修正：此处原在 5.1.2 正文里硬编码写死「主线40km/h可选用25km/h或20km/h」，
+# 与本节表5.1-13（主线40 → 回头曲线35或30）自相矛盾；25/20 是主线30km/h那一档。
+SWITCHBACK_SPEED_OPTS = {40: (35, 30), 30: (25, 20), 20: (20,)}
+# 本项目口径：**回头曲线路段统一按 30km/h 设计速度核查**（与 5.1.2 平曲线半径「排除回头曲线、
+# 单独按7.10.3核查」、5.1.7 回头曲线线形一致）。因此 D20-2017 表7.8.1 的平曲线最小长度、
+# 圆曲线最小半径等指标，对回头曲线必须取 30km/h 档（一般值150m／最小值50m），
+# **不可与主线 40km/h 档（200/70）混算**——混算会把 *JD3（152.687m）误判成"不满足一般值"，
+# 致 5.1.6「满足最小值但不满足一般值」处数虚高（111 → 正确 110，2026-09-16 栋哥核查）。
+SWITCHBACK_V = 30
+# 回头曲线设计速度 → 最小半径（D20-2017 表7.10.3）
+SWITCHBACK_MIN_R = {35: 40, 30: 30, 25: 20, 20: 15}
+
 # 设计速度 → 长直线控制值（20V）
 def long_line_limit(vd):
     return 20 * vd
@@ -33,6 +46,24 @@ def same_line_limit(vd):
 
 def rev_line_limit(vd):
     return 2 * vd
+
+# 径相衔接容差（m）——2026-09-14 栋哥定：
+# 「5.1.1.2 短直线中，同向曲线与反向曲线间的直线长度计算不包括直线长度为0的交点。」
+# 口径 = 直线长度 L ≤ RADIAL_TOL 视为**径相衔接**（两圆曲线首尾直接相接，无直线段），
+# 不参与"曲线间直线长度"统计，改由 5.1.4 按 S形/卵形曲线组合要素单独核查。
+# 容差取 0.5m 吸收设计文件取位误差（源表出现过 0.001m 这种"看着是0、其实不是0"的值，
+# 如本项目 *JD3=0.001m，几何上就是径相衔接），与 5.1.4 S形/卵形判据（Ld < 0.5）同源。
+RADIAL_TOL = 0.5
+
+
+def is_radial(L):
+    """直线长度是否属于「径相衔接」（L<0.5m，含 0 与 0.001 这类取位残差）。
+
+    判据与 5.1.4 S形/卵形候选口径（`Ld < 0.5`）逐字一致，保证两节互补不重不漏：
+    径相衔接 → 5.1.4；其余（夹短直线）→ 5.1.1.2。
+    """
+    return L is not None and abs(L) < RADIAL_TOL
+
 
 # 平曲线半径设计速度核查（JTG D20-2017 表7.3.2，二级公路一般值/极限值）
 # (Vd, 一般值R, 极限值R)
@@ -297,13 +328,28 @@ def eval_horizontal(cfg, curves_raw, v85_units_up=None, v85_units_down=None):
                      'max': round(max(c['Lc'] for c in curves), 1),
                      'avg': round(sum(c['Lc'] for c in curves) / n, 1),
                      'total': round(sum(c['Lc'] for c in curves), 1)}
-        # 最短平曲线长度（JTG D20-2017 表7.8.1：Vd=40 → 一般值200m/最小值70m；Vd=60→300/100）
+        # 平曲线最小长度（JTG D20-2017 表7.8.1）：Vd=40 → 一般值200m/最小值70m；Vd=60→300/100
         lc_min_map = {40: (200, 70), 60: (300, 100), 80: (400, 140)}
         lc_g, lc_l = lc_min_map.get(Vd, (200, 70))
-        res['lc_min_std'] = {'general': lc_g, 'limit': lc_l}
-        res['lc_below_limit'] = [{'jd': c['jd'], 'Lc': c['Lc']} for c in curves if c['Lc'] < lc_l]
-        # 满足最小值但不满足一般值 的数量（golden：111处）
-        res['lc_between'] = [{'jd': c['jd'], 'Lc': c['Lc']} for c in curves if lc_l <= c['Lc'] < lc_g]
+        # 回头曲线**单独按 30km/h 取档**（表7.8.1：一般值150m／最小值50m）。
+        # 2026-09-16 栋哥核查整改：原全表一刀切用主线档，把 5 处回头曲线也算进
+        # 「满足最小值、不满足一般值」；其中 *JD3=152.687m 在 30km/h 下 ≥150m **满足一般值**，
+        # 正确处数 110（不是 111）。表5.1-12 同步改为只列这 110 处。
+        sb_g, sb_l = {30: (150, 50), 20: (100, 40)}.get(SWITCHBACK_V, (150, 50))
+
+        def _lc_band(c):
+            """该平曲线的（一般值, 最小值）：回头曲线按 SWITCHBACK_V 档，其余按主线设计速度档。"""
+            return (sb_g, sb_l) if is_switchback(c) else (lc_g, lc_l)
+
+        res['lc_min_std'] = {'general': lc_g, 'limit': lc_l,
+                             'switchback': {'v': SWITCHBACK_V, 'general': sb_g, 'limit': sb_l}}
+        res['lc_below_limit'] = [{'jd': c['jd'], 'Lc': c['Lc']} for c in curves
+                                 if c['Lc'] < _lc_band(c)[1]]
+        # 满足最小值但不满足一般值 的处数（本项目 110 处，其中回头曲线 4 处按30km/h档判）
+        res['lc_between'] = [{'jd': c['jd'], 'Lc': c['Lc'], 'ZH': c.get('ZH'), 'HZ': c.get('HZ'),
+                              'switchback': is_switchback(c),
+                              'general': _lc_band(c)[0], 'limit': _lc_band(c)[1]}
+                             for c in curves if _lc_band(c)[1] <= c['Lc'] < _lc_band(c)[0]]
         # 平均长度与占比
         total_len = sum(c['Lc'] for c in curves)
         res['lc']['avg'] = round(total_len / n, 1) if n else 0
@@ -583,7 +629,11 @@ def eval_sight(cfg, curves_raw, v85_units_up, v85_units_down):
         return v85_mid_big(best) if best else None
 
     def v85_mid_big(u):
-        s = str(u.get('v_big', ''))
+        # 字段契约：v85_units 由 skills_runner.assemble_ch5() 生产，大型车键名为 "v_large"
+        # （小型车为 "v_small"）。此处兼容读取 v_big/v_large，避免因命名不匹配而静默
+        # 兜底 30.0 —— 该缺陷曾使表5.2-2 全表运行速度恒为 30.0 并漏判 1 处视距不足
+        # （2026-09-14 修复；勿删 v_big 兼容分支）。
+        s = str(u.get('v_big') or u.get('v_large') or '')
         parts = [float(x) for x in re.findall(r'[\d.]+', s)]
         if len(parts) >= 2:
             return parts[1]
@@ -1069,10 +1119,20 @@ def build_report(cfg, res):
     rev_short = h.get('rev_short', [])
     # 2026-09-04 二次整改衔接说明：本节评"夹短直线"，径相衔接（L=0）归 5.1.4 S形/卵形，
     # 两节评价范围互补不重复（数量从各自列表动态统计，避免写死）。
-    _n_same0 = len([x for x in same_short if x['L_design'] == 0])
-    _n_rev0 = len([x for x in rev_short if x['L_design'] == 0])
-    A(f"经核查，本项目同向曲线间直线长度有{len(same_short)}处不满足{6 * Vd}m（6Vd）的要求，"
-      f"反向曲线间直线长度有{len(rev_short)}处不满足{2 * Vd}m（2Vd）的要求，分别见下表。"
+    #
+    # 2026-09-14 栋哥规则（规则原文入码，勿删）：
+    #   「5.1.1.2 短直线中，同向曲线与反向曲线间的直线长度计算不包括直线长度为0的交点。」
+    # 因此 **表5.1-2/表5.1-3 只列夹短直线行**（L_design ≥ 0.5m），径相衔接行（L≈0，
+    # 含 0.001m 这类取位残差）从表中剔除，改由 5.1.4 按 S形/卵形组合要素核查。
+    # same_short / rev_short 仍保留**全量**（含径相衔接），供 5.1.4 计算
+    # 「直线长度不足路段共N处 = 夹短直线 + 径相衔接」的衔接等式；
+    # 本节表格与结论句一律改用 *_tbl（非径相衔接）口径。
+    same_short_tbl = [x for x in same_short if not is_radial(x['L_design'])]
+    rev_short_tbl = [x for x in rev_short if not is_radial(x['L_design'])]
+    _n_same0 = len(same_short) - len(same_short_tbl)   # 径相衔接（同向）
+    _n_rev0 = len(rev_short) - len(rev_short_tbl)      # 径相衔接（反向）
+    A(f"经核查，本项目同向曲线间夹短直线有{len(same_short_tbl)}处不满足{6 * Vd}m（6Vd）的要求，"
+      f"反向曲线间夹短直线有{len(rev_short_tbl)}处不满足{2 * Vd}m（2Vd）的要求，分别见下表。"
       f"上述路段中，径相衔接（直线长度为0）的同向圆曲线{_n_same0}处、反向圆曲线{_n_rev0}处，"
       f"已按卵形曲线、S形曲线组合在第5.1.4节曲线间直线长度部分单独进行要素核查。")
     A("")
@@ -1080,9 +1140,9 @@ def build_report(cfg, res):
     A("")
     A("| 序号 | 交点编号 | 交点桩号 | 直线起点桩号 | 直线终点桩号 | 直线长度（m） | 6Vd（m） | 备注 |")
     A("| --- | --- | --- | --- | --- | --- | --- | --- |")
-    if same_short:
+    if same_short_tbl:
         # 行序保持曲线链序（几何有序）；不可按交点桩号排序，理由见表5.1-1 处注释
-        for i, s in enumerate(same_short, 1):
+        for i, s in enumerate(same_short_tbl, 1):
             A(f"| {i} | {s['jd_a']} | {s.get('jdst_a', '')} | {s['hz_a']} | {s['zh_b']} | {s['L_design']} | {6 * Vd} | 不满足要求 |")
     else:
         A("| — | — | — | — | — | — | — | — |")
@@ -1091,9 +1151,9 @@ def build_report(cfg, res):
     A("")
     A("| 序号 | 交点编号 | 交点桩号 | 直线起点桩号 | 直线终点桩号 | 直线长度（m） | 2Vd（m） | 备注 |")
     A("| --- | --- | --- | --- | --- | --- | --- | --- |")
-    if rev_short:
+    if rev_short_tbl:
         # 行序保持曲线链序（几何有序）；不可按交点桩号排序，理由见表5.1-1 处注释
-        for i, s in enumerate(rev_short, 1):
+        for i, s in enumerate(rev_short_tbl, 1):
             A(f"| {i} | {s['jd_a']} | {s.get('jdst_a', '')} | {s['hz_a']} | {s['zh_b']} | {s['L_design']} | {2 * Vd} | 不满足要求 |")
     else:
         A("| — | — | — | — | — | — | — | — |")
@@ -1101,12 +1161,13 @@ def build_report(cfg, res):
     # 直线长度结论句：与最新通用模板表5.1-2/5.1-3 表后评价提示词对齐。
     # 改扩建（平纵面拟合老路）项目按《山区普通公路改扩建工程技术规范》可不作要求，结论为"满足规范要求"；
     # 新建等非拟合老路项目按规范要求执行。
+    # 处数口径（2026-09-14）：随表走 —— 夹短直线（非径相衔接）处数。
     _proj_name = (cfg.get("project", {}) or {}).get("name", "") or ""
     if "改扩建" in _proj_name:
-        A(f"经核查，本项目同向曲线间直线长度有{len(same_short)}处不满足要求，反向曲线间直线长度有{len(rev_short)}处不满足要求；"
+        A(f"经核查，本项目同向曲线间夹短直线有{len(same_short_tbl)}处不满足要求，反向曲线间夹短直线有{len(rev_short_tbl)}处不满足要求；"
           f"但是按照《山区普通公路改扩建工程技术规范》的规定，因本项目平纵面拟合老路，曲线间直线长度可不作要求，因此，本项目短直线长度满足规范要求。")
     else:
-        A(f"经核查，本项目同向曲线间直线长度有{len(same_short)}处不满足要求，反向曲线间直线长度有{len(rev_short)}处不满足要求；"
+        A(f"经核查，本项目同向曲线间夹短直线有{len(same_short_tbl)}处不满足要求，反向曲线间夹短直线有{len(rev_short_tbl)}处不满足要求；"
           f"曲线间直线长度按规范要求执行，上述不满足段落应结合线形优化改善，若受地形限制难以优化时应加强速度管控及视线诱导设施设置。")
     A("")
 
@@ -1169,10 +1230,20 @@ def build_report(cfg, res):
             # 看起来打架，故两个数字都给全。
             A(f"回头曲线最小半径为{ht_min:.0f}m（回头曲线共{len(ht_R)}处，"
               f"其中半径取{ht_min:.0f}m的{len(ht_jds)}处，即{'、'.join(ht_jds)}），"
-              f"回头曲线采用30km/h设计速度，其最小半径极限值为30m。")
-            A(f"经核查，本项目设计文件中，回头曲线路段设计速度选用30km/h（D20-2017 第7.10.3条规定"
-              f"主线设计速度{Vd}km/h的公路回头曲线可选用25km/h或20km/h，本项目选用30km/h属上靠特殊处理），"
-              f"采用圆曲线最小半径为30m；非回头曲线路段，设计速度为{Vd}km/h，"
+              f"回头曲线采用{SWITCHBACK_V}km/h设计速度，"
+              f"其最小半径极限值为{SWITCHBACK_MIN_R.get(SWITCHBACK_V, 30)}m。")
+            # D20-2017 第7.10.3 条档位**动态引用**（2026-09-16 修正：原硬编码「可选用25km/h或20km/h」
+            # 是主线30km/h那一档，与本页表5.1-13「主线40 → 回头曲线35/30」自相矛盾）
+            _sc_opt = SWITCHBACK_SPEED_OPTS.get(Vd)
+            if _sc_opt:
+                _sc_txt = "或".join(f"{o}km/h" for o in _sc_opt)
+                _sc_why = (f"D20-2017 第7.10.3条规定，主线设计速度{Vd}km/h的公路，"
+                           f"回头曲线可选用{_sc_txt}的设计速度，本项目采用{SWITCHBACK_V}km/h")
+            else:
+                _sc_why = (f"D20-2017 第7.10.3条规定，设计速度{Vd}km/h的公路按规范一般不设置回头曲线，"
+                           f"本项目受地形条件限制设置回头曲线并按{SWITCHBACK_V}km/h核查")
+            A(f"经核查，本项目设计文件中，回头曲线路段设计速度选用{SWITCHBACK_V}km/h（{_sc_why}），"
+              f"采用圆曲线最小半径为{ht_min:.0f}m；非回头曲线路段，设计速度为{Vd}km/h，"
               f"采用圆曲线最小半径为{rds.get('limit')}m，{_tail}。")
         else:
             A(f"经核查，本项目全线无回头曲线，非回头曲线路段设计速度为{Vd}km/h，"
@@ -1192,18 +1263,24 @@ def build_report(cfg, res):
       f"经核查，本项目全线共有{h['n_curves']}条平曲线参与运行速度核查，"
       f"上行方向有{len([r for r in h.get('r_v85', {}).get('up', []) if not r['ok']])}处、"
       f"下行方向有{len([r for r in h.get('r_v85', {}).get('down', []) if not r['ok']])}处平曲线半径不满足"
-      f"运行速度条件下最小平曲线要求，核查结果见下表：")
+      f"运行速度条件下最小平曲线要求，不满足段落见下表：")
     A("")
     A("**表5.1-6 平曲线半径核查表**")
     A("")
     # 表头严格对齐通用模板 T289 的 8 列（栋哥 2026-08-31）：模板无「方向」「核查结论」
-    # 两列，方向由分组行体现，满足与否按「设计半径（m）」与「计算半径（m）」对比判读。
+    # 两列，方向由分组行体现；本表仅列不满足段，按「计算半径（m）」＞「设计半径（m）」
+    # 即可复核（2026-09-14 栋哥口径：满足运行速度条件下最小平曲线要求的平曲线不列出）。
     A("| 序号 | 圆曲线起点ZY(HY) | 圆曲线终点YZ(YH) | 设计半径（m） | V85（km/h） | 横向力系数μ | 设计超高i | 计算半径（m） |")
     A("| --- | --- | --- | --- | --- | --- | --- | --- |")
+    # 筛选依据 = 运行速度条件下的最小平曲线要求（判据 not r['ok']，即计算半径＞设计半径）；
+    # 序号在各方向分组内重新连续编号，使其与表前「上行N处、下行M处」处数一一对应。
     for tag, dname in (('up', '上行'), ('down', '下行')):
         A(f"| {dname}方向 | | | | | | | |")
-        for i, r in enumerate(h.get('r_v85', {}).get(tag, []), 1):
+        _bad_r = [r for r in h.get('r_v85', {}).get(tag, []) if not r['ok']]
+        for i, r in enumerate(_bad_r, 1):
             A(f"| {i} | {r['start']} | {r['end']} | {r['R']:.0f} | {r['v85']} | {r['mu']} | {r['i']} | {r['R_need']} |")
+        if not _bad_r:
+            A("| — | — | — | — | — | — | — | — |")
     A("")
     bad_r = h.get('r_v85_bad', [])
     if bad_r:
@@ -1331,8 +1408,10 @@ def build_report(cfg, res):
     _excl = (h.get('s_excl') or {}).get('ht', 0)
     _n_rev = len(h.get('rev_short', []))
     _n_inline = _n_rev - len(s_all) - _excl  # 夹短直线（0<L<2Vd）处数，归 5.1.1.2 评价
-    _lead = (f"经核查，本项目全线反向曲线间直线长度不足（＜{2 * Vd}m）的路段共{_n_rev}处（见表5.1-3），"
-             f"其中{_n_inline}处为曲线间夹短直线情形，已在第5.1.1.2节短直线部分按设计要素进行评价，本节不再重复；"
+    # 2026-09-14：表5.1-3 已按新规则剔除径相衔接行，故「（见表5.1-3）」须挂在
+    # 「夹短直线」分句上（表内只列这部分），不能再挂在总数 51 处上。
+    _lead = (f"经核查，本项目全线反向曲线间直线长度不足（＜{2 * Vd}m）的路段共{_n_rev}处，"
+             f"其中{_n_inline}处为曲线间夹短直线情形（见表5.1-3），已在第5.1.1.2节短直线部分按设计要素进行评价，本节不再重复；"
              f"其余径相衔接（直线长度为0）的反向圆曲线共{_n_rev - _n_inline}处，"
              f"扣除回头曲线（转角≥130°）衔接{_excl}处后，纳入S形曲线要素核查的共{len(s_all)}处")
     if s_bad:
@@ -1377,8 +1456,9 @@ def build_report(cfg, res):
     # 2026-09-04 二次整改：口径与S形一致——夹短直线（0<L<6Vd）已在 5.1.1.2 评价，
     # 本节仅对径相衔接（直线长度=0）的同向圆曲线按卵形要素核查。
     _n_same = len(h.get('same_short', []))
-    A(f"经核查，本项目全线同向曲线间直线长度不足（＜{6 * Vd}m）的路段共{_n_same}处（见表5.1-2），"
-      f"其中{_n_same - len(o_ok) - len(o_bad)}处为曲线间夹短直线情形，已在第5.1.1.2节短直线部分按设计要素进行评价，本节不再重复；"
+    # 2026-09-14：同 S形口径——表5.1-2 已剔除径相衔接行，「（见表5.1-2）」挂「夹短直线」分句。
+    A(f"经核查，本项目全线同向曲线间直线长度不足（＜{6 * Vd}m）的路段共{_n_same}处，"
+      f"其中{_n_same - len(o_ok) - len(o_bad)}处为曲线间夹短直线情形（见表5.1-2），已在第5.1.1.2节短直线部分按设计要素进行评价，本节不再重复；"
       f"其余径相衔接（直线长度为0）的同向圆曲线共{len(o_ok) + len(o_bad)}处，经按卵形曲线要素核查，"
       f"其中{len(o_ok)}处满足规范要求，{len(o_bad)}处不满足规范要求，"
       f"主要为小半径曲线与相邻大半径曲线衔接时半径比R2/R1超出0.2～0.8范围，或回旋线参数A超出R2/2～R2范围。"
@@ -1442,11 +1522,16 @@ def build_report(cfg, res):
         # 表头逐字照抄模板骨架 7 列（填空按列名映射，勿改列名文字）：
         # 序号|交点桩号|转角值(°′″)|圆曲线半径(m)|圆曲线长度（m）|a/△|备注
         # 「圆曲线长度」列按 7.8.2 评价口径填平曲线总长（直曲表"平曲线总长"列，
-        # 2026-09-04 修：原错取 T2 切线长）；「a/△」列模板/golden 均未使用，留空。
+        # 2026-09-04 修：原错取 T2 切线长）。
+        # 「a/△」列 = 500/转角值(°)，即 JTG D20-2017 第7.8.2条要求的平曲线最小长度(m)。
+        # 2026-09-16 栋哥核查整改：原注释「模板/golden 均未使用，留空」致该列长期整列空白
+        # （已核实全部 8 个历史项目产物一律为空）。现按 small[].need 补齐，与表前正文
+        # "其长度应大于500/转角值"同口径；JD113 反算 500/5.62336°=88.9m，与正文
+        # "500/转角值=88.9m"逐字吻合。⚠ 勿再置空。
         A("| 序号 | 交点桩号 | 转角值(°′″) | 圆曲线半径(m) | 圆曲线长度（m） | a/△ | 备注 |")
         A("| --- | --- | --- | --- | --- | --- | --- |")
         for i, sm in enumerate(small, 1):
-            A(f"| {i} | {sm['jd']} | {sm['angle']} | {sm['R']} | {sm['Lc']} |  | {sm.get('verdict', '满足' if sm['ok'] else '不满足')} |")
+            A(f"| {i} | {sm['jd']} | {sm['angle']} | {sm['R']} | {sm['Lc']} | {sm['need']:.1f} | {sm.get('verdict', '满足' if sm['ok'] else '不满足')} |")
         A("")
     else:
         A("经检查，本项目全线无小偏角（转角≤7°）路段，无需进行平曲线长度加长核查。")
@@ -1470,21 +1555,43 @@ def build_report(cfg, res):
     lc_std = h.get('lc_min_std', {})
     n_curves_total = h.get('n_curves', 0)
     lc_between = h.get('lc_between', [])
+    # ⚠ 本句是**下游唯一输入**，改动前先看这里：
+    #   ① docx_gen._extract_md_facts 用 r"共有(\d+)处平曲线长度满足规范规定的最小值要求" 抓处数，
+    #      填进模板 P306「…其中共有？处…如下表所示：」（模板句，本句本身不落 docx）；
+    #   ② r"最短平曲线长度为([\d.]+)m" 抓最短长度值；
+    #   ③ skills_runner 第11章靠「经核查，本项目最短平曲线长度为」存在性判断。
+    #   → 只可改括注尾缀，**句首「经核查，本项目最短平曲线长度为Xm，共有N处平曲线长度满足规范
+    #      规定的最小值要求」逐字不可动**，否则 docx 处数静默丢失。
+    _sw_std = lc_std.get('switchback', {}) or {}
     A(f"经核查，本项目最短平曲线长度为{lc.get('min')}m，共有{len(lc_between)}处平曲线长度满足规范规定的最小值要求但不满足一般值要求"
-      f"（一般值{lc_std.get('general')}m、最小值{lc_std.get('limit')}m），为山区公路地形条件所限所致，全线平曲线长度均不小于{lc_std.get('limit')}m，"
+      f"（一般路段按主线设计速度{Vd}km/h取一般值{lc_std.get('general')}m、最小值{lc_std.get('limit')}m；"
+      f"回头曲线路段按{_sw_std.get('v', SWITCHBACK_V)}km/h取一般值{_sw_std.get('general')}m、"
+      f"最小值{_sw_std.get('limit')}m），为山区公路地形条件所限所致，全线平曲线长度均不小于{lc_std.get('limit')}m，"
       f"满足规范规定的最小值要求。")
     if lc.get('avg') and lc.get('pct'):
         A(f"注：本项目全线{n_curves_total}条平曲线平均长度为{lc['avg']}m，平曲线总长{lc.get('total')}m，占路线总长的{lc['pct']}%。")
     A("")
-    # 表5.1-12 平曲线长度一览表（代表性路段：全线最长/最短）
-    A("**表5.1-12 平曲线长度一览表（代表性路段）**")
+    # 表5.1-12 平曲线长度一览表
+    # ★ 2026-09-16 栋哥定：对齐表5.1-6 / 5.2-1 / 5.2-2 的「只列不满足」原则 ——
+    #   只列**满足最小值但不满足一般值**的处（本项目 110 处），其余（满足一般值的 13 处、
+    #   以及 Lc<最小值 的 0 处）不列；无此类曲线时输出占位行。
+    #   桩号口径与表5.1-6 一致：取平曲线全段 ZH～HZ（HZ−ZH 即本表"平曲线长度"，逐条已核验相等）。
+    #   注：本表仅由列名映射进模板同名表，md 标题不参与映射。
+    A("**表5.1-12 平曲线长度一览表**")
     A("")
     A("| 序号 | ZY(HY)起点桩号 | YZ(YH)终点桩号 | 平曲线长度（m） | 备注 |")
     A("| --- | --- | --- | --- | --- |")
-    if lc.get('max'):
-        A(f"| 1 | — | — | {round(lc['max'], 1)} | 全线最长 |")
-    if lc.get('min'):
-        A(f"| 2 | — | — | {round(lc['min'], 1)} | 全线最短 |")
+    if lc_between:
+        _lc_min_r = lc.get('min')
+        for i, r in enumerate(lc_between, 1):
+            _note = "不满足一般值"
+            if r.get('switchback'):
+                _note = f"不满足一般值（回头曲线，按{SWITCHBACK_V}km/h取一般值{r.get('general')}m）"
+            if _lc_min_r is not None and round(r['Lc'], 1) == _lc_min_r:
+                _note += "（全线最短）"
+            A(f"| {i} | {r.get('ZH') or '—'} | {r.get('HZ') or '—'} | {round(r['Lc'], 1)} | {_note} |")
+    else:
+        A("| — | — | — | — | 全线平曲线长度均满足一般值要求 |")
     A("")
 
     # ---- 1.7 回头曲线 ----
@@ -1508,7 +1615,9 @@ def build_report(cfg, res):
     A("#### （二）回头曲线线形")
     A("")
     # D20-2017 第7.10.3 条：各档主线设计速度对应的回头曲线可选用设计速度（动态引用）
-    _sc_opts = {40: (35, 30), 30: (25, 20), 20: (20,)}.get(Vd)
+    # 2026-09-16：映射表上提为模块常量 SWITCHBACK_SPEED_OPTS，与 5.1.2 结论句共用同一份，
+    # 防止两处各写一份再次漂移（此前 5.1.2 写死 25/20、本处写 35/30，自相矛盾）。
+    _sc_opts = SWITCHBACK_SPEED_OPTS.get(Vd)
     if _sc_opts:
         _opts_txt = "、".join(f"{o}km/h" for o in _sc_opts)
         A("《公路路线设计规范》（JTG D20—2017）第7.10.3条规定，设计速度为{Vd}km/h的公路，"
@@ -1604,7 +1713,7 @@ def build_report(cfg, res):
     A("")
     sm_stop = sdata.get('small_stop', {})
     A(f"经核查，本项目右转弯挖方路段（R≤650m）共{sdata.get('n_checked')}处参与小型车停车视距核查，"
-      f"上行方向有{sm_stop.get('bad_up', 0)}处、下行方向有{sm_stop.get('bad_down', 0)}处曲线路段小型车停车视距存在不足，核查结果见下表：")
+      f"上行方向有{sm_stop.get('bad_up', 0)}处、下行方向有{sm_stop.get('bad_down', 0)}处曲线路段小型车停车视距存在不足，不满足段落见下表：")
     A("")
     A("**表5.2-1 路侧小型车停车视距核查表**")
     A("")
@@ -1612,9 +1721,14 @@ def build_report(cfg, res):
     A("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |")
     for tag, dname in (('up', '上行'), ('down', '下行')):
         A(f"| {dname}方向 | | | | | | | | | | |")
-        for i, r in enumerate(sm_stop.get(tag, []), 1):
-            concl = "满足要求" if r['ok'] else "视距不足"
-            A(f"| {i} | {dname} | {r['start']} | {r['end']} | {r['R']:.0f} | {r['v']} | {r['S']:.0f} | {r['h']:.2f} | {'%.2f' % sdata.get('H_small')} | {'%.2f' % (r['h'] - sdata.get('H_small'))} | {concl} |")
+        # 表5.2-1 仅列不满足段（2026-09-14 栋哥口径，与表5.1-6 平曲线半径核查表一致）：
+        # 判据 not r['ok']（计算横净距 h ＞ 设计横净距 H_small）；满足运行速度停车视距要求的
+        # 段落不列出；序号在各方向分组内重新连续编号，与表前「上行N处、下行M处」一一对应。
+        _bad_s = [r for r in sm_stop.get(tag, []) if not r['ok']]
+        for i, r in enumerate(_bad_s, 1):
+            A(f"| {i} | {dname} | {r['start']} | {r['end']} | {r['R']:.0f} | {r['v']} | {r['S']:.0f} | {r['h']:.2f} | {'%.2f' % sdata.get('H_small')} | {'%.2f' % (r['h'] - sdata.get('H_small'))} | 视距不足 |")
+        if not _bad_s:
+            A("| — | — | — | — | — | — | — | — | — | — | — |")
     A("")
     # 2026-09-07 栋哥整改：表前=核查结论与总体情况；表后=成因+改善方案+速度管控措施，
     # 不逐条罗列桩号，改为按桩号区间/不足程度自动统计的概括性表述
@@ -1677,7 +1791,7 @@ def build_report(cfg, res):
     A("")
     bg_stop = sdata.get('big_stop', {})
     A(f"经核查，本项目右转弯挖方路段（R≤650m）共{sdata.get('n_checked')}处参与大型车停车视距核查，"
-      f"上行方向有{bg_stop.get('bad_up', 0)}处、下行方向有{bg_stop.get('bad_down', 0)}处曲线路段大型车停车视距存在不足，核查结果见下表：")
+      f"上行方向有{bg_stop.get('bad_up', 0)}处、下行方向有{bg_stop.get('bad_down', 0)}处曲线路段大型车停车视距存在不足，不满足段落见下表：")
     A("")
     A("**表5.2-2 路侧大型车停车视距核查表**")
     A("")
@@ -1685,9 +1799,14 @@ def build_report(cfg, res):
     A("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |")
     for tag, dname in (('up', '上行'), ('down', '下行')):
         A(f"| {dname}方向 | | | | | | | | | | |")
-        for i, r in enumerate(bg_stop.get(tag, []), 1):
-            concl = "满足要求" if r['ok'] else "视距不足"
-            A(f"| {i} | {dname} | {r['start']} | {r['end']} | {r['R']:.0f} | {r['v']} | {r['S']:.0f} | {r['h']:.2f} | {'%.2f' % sdata.get('H_big')} | {'%.2f' % (r['h'] - sdata.get('H_big'))} | {concl} |")
+        # 表5.2-2 仅列不满足段（2026-09-14 栋哥口径，与表5.1-6 平曲线半径核查表一致）：
+        # 判据 not r['ok']（计算横净距 h ＞ 设计横净距 H_big）；满足运行速度停车视距要求的
+        # 段落不列出；序号在各方向分组内重新连续编号，与表前「上行N处、下行M处」一一对应。
+        _bad_b = [r for r in bg_stop.get(tag, []) if not r['ok']]
+        for i, r in enumerate(_bad_b, 1):
+            A(f"| {i} | {dname} | {r['start']} | {r['end']} | {r['R']:.0f} | {r['v']} | {r['S']:.0f} | {r['h']:.2f} | {'%.2f' % sdata.get('H_big')} | {'%.2f' % (r['h'] - sdata.get('H_big'))} | 视距不足 |")
+        if not _bad_b:
+            A("| — | — | — | — | — | — | — | — | — | — | — |")
     A("")
     # 2026-09-07：0处不足时不得沿用"不足路段"句式（与表5.2-2 矛盾）
     bg_bad = [(t, r) for t in ('up', 'down') for r in bg_stop.get(t, []) if not r['ok']]
@@ -2032,7 +2151,8 @@ def build_report(cfg, res):
     A(f"本项目为{p.get('road_class', '二级公路')}，设计速度{Vd}km/h。经本章对路线各设计要素的系统评价，主要结论如下：")
     A("")
     if h.get('max_straight'):
-        A(f"- 平面：全线最大直线长度{h['max_straight']['L']}m，无长直线；同向短直线{len(h.get('same_short', []))}处、反向短直线{len(h.get('rev_short', []))}处"
+        A(f"- 平面：全线最大直线长度{h['max_straight']['L']}m，无长直线；"
+          f"同向夹短直线{len(same_short_tbl)}处、反向夹短直线{len(rev_short_tbl)}处"
           f"（按山区改扩建规范可不作要求）；平曲线最小半径满足设计速度要求，按运行速度核查上{len([r for r in h.get('r_v85', {}).get('up', []) if not r['ok']])}处、"
           f"下{len([r for r in h.get('r_v85', {}).get('down', []) if not r['ok']])}处不满足；"
           f"曲线径相衔接评价详见下条，建议优化线形或加强速度管控。")
