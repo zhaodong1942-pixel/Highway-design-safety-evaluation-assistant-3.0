@@ -1,8 +1,15 @@
 # 公路项目安全性评价报告编制助手 — 运行依赖
 # 安装：pip install -r requirements.txt
 # 说明：本项目通过 FastAPI(8015) 提供网页端服务，核心链路由 python-docx 合成 Word 报告。
+# 与 启动报告编制小助手.bat 安装的 7 个包保持一致，勿删减。
+
+# ===== 必需（缺任一则服务起不来或接口报错）=====
 fastapi>=0.141.1
 uvicorn>=0.52.1
-python-docx>=1.2.0      # Word 模板填空 / 报告合成
-openpyxl>=3.1.5         # 直曲表、纵坡表等 xlsx 解析
-pypdf>=6.14.2           # 设计说明 PDF 解析（可选）
+python-multipart>=0.0.32  # FastAPI 解析 Form/File 必需：/api/upload、/api/generate、两阶段生成均依赖
+python-docx>=1.2.0        # Word 模板填空 / 报告合成
+openpyxl>=3.1.5           # 直曲表、纵坡表等 xlsx 解析
+
+# ===== 可选（PDF 类资料解析，无 PDF 资料可不装）=====
+pypdf>=6.14.2             # 设计说明 PDF 文本解析
+pdfplumber>=0.11.10       # 设计说明 PDF 表格解析
