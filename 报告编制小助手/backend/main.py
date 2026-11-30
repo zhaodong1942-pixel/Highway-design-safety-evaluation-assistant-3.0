@@ -554,6 +554,56 @@ def generate_chapter(pid: str = Form(..., pattern=_PID_PATTERN), no: int = Form(
         lock.release()
 
 
+# ---------------- 章节在线编辑（P0-3 2026-11-30） ----------------
+@app.get("/api/chapter/{pid}")
+def read_chapter(pid: str = Path(..., pattern=_PID_PATTERN), no: int = 0):
+    """读取单章 md 内容供在线编辑（章节文件是唯一真相源，直接读盘）。"""
+    meta = storage.get_meta(pid)
+    if not meta:
+        return JSONResponse({"error": "项目会话不存在"}, status_code=404)
+    if no < 1 or no > 12:
+        return JSONResponse({"error": "章号超出范围（仅支持 1~12 章）"}, status_code=400)
+    ready, stale, _ = storage.get_chapters_ready(pid)
+    entry = ready.get(str(no))
+    if not entry or not entry.get("ok"):
+        return JSONResponse({"error": "第%d章尚未生成分章，无法编辑" % no}, status_code=400)
+    path = entry["path"]
+    if not os.path.exists(path):
+        return JSONResponse({"error": "章节文件不存在"}, status_code=404)
+    with open(path, encoding="utf-8") as f:
+        content = f.read()
+    return {"no": no, "title": entry.get("title", ""), "content": content,
+            "edited": bool(entry.get("edited")), "skill": bool(entry.get("skill"))}
+
+
+@app.post("/api/save_chapter")
+def save_chapter(pid: str = Form(..., pattern=_PID_PATTERN), no: int = Form(...),
+                 content: str = Form(...)):
+    """保存单章编辑内容：写回 md 文件（utf-8），chapters_ready[no].edited=True。
+
+    导出联动：assemble_docx 本就直接读 md 文件，写回即生效，无需额外处理。
+    边界红线：不得修改 upload_version（编辑不触发 stale，缓存机制保持），
+    故仅更新 chapters_ready 该章条目，chapters_version 同样不动。
+    """
+    meta = storage.get_meta(pid)
+    if not meta:
+        return JSONResponse({"error": "项目会话不存在"}, status_code=404)
+    if no < 1 or no > 12:
+        return JSONResponse({"error": "章号超出范围（仅支持 1~12 章）"}, status_code=400)
+    ready, stale, _ = storage.get_chapters_ready(pid)
+    entry = ready.get(str(no))
+    if not entry or not entry.get("ok"):
+        return JSONResponse({"error": "第%d章尚未生成分章，无法保存" % no}, status_code=400)
+    path = entry["path"]
+    if not os.path.exists(path):
+        return JSONResponse({"error": "章节文件不存在"}, status_code=404)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(content)
+    entry["edited"] = True
+    storage.set_meta(pid, chapters_ready=ready)
+    return {"status": "ok", "no": no, "file": os.path.basename(path)}
+
+
 # ---------------- 两阶段生成：完整报告（阶段2：合并 + DOCX） ----------------
 @app.post("/api/assemble_docx")
 def assemble_docx(pid: str = Form(..., pattern=_PID_PATTERN)):

@@ -220,6 +220,20 @@
         </details>
       </div>
 
+      <!-- P0-3 章节在线编辑：点击章节列表章名进入 -->
+      <div id="chapterEditor" class="chapter-editor hidden">
+        <div class="editor-head">
+          <h3 class="editor-title" id="editorTitle">章节编辑</h3>
+          <span class="editor-meta" id="editorMeta"></span>
+        </div>
+        <textarea id="editorContent" class="editor-content" spellcheck="false"
+                  placeholder="章节 Markdown 内容"></textarea>
+        <div class="editor-actions">
+          <button type="button" class="btn-secondary" id="btnEditorCancel">取消</button>
+          <button type="button" class="btn-primary" id="btnEditorSave">保存本章</button>
+        </div>
+      </div>
+
       <div id="errorArea" class="error-area hidden"></div>
     </section>
 

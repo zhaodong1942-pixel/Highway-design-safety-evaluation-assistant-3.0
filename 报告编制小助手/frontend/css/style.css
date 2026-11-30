@@ -420,6 +420,35 @@ body {
   background: #eef4f8; border-radius: 4px;
 }
 
+/* ===== P0-3 章节在线编辑 ===== */
+.chapter-list .ch-edit-link { cursor: pointer; }
+.chapter-list .ch-edit-link:hover { color: var(--primary); text-decoration: underline; }
+.chapter-editor {
+  margin-top: 14px;
+  border: 1px solid var(--border-2);
+  border-radius: 8px;
+  padding: 12px 14px;
+  background: #fff;
+}
+.editor-head {
+  display: flex; justify-content: space-between;
+  align-items: baseline; gap: 8px;
+}
+.editor-title { margin: 0; font-size: 15px; }
+.editor-meta { font-size: 12px; color: var(--text-3); }
+.editor-content {
+  width: 100%; min-height: 380px; margin-top: 10px;
+  font-family: Consolas, "Courier New", monospace;
+  font-size: 13px; line-height: 1.6;
+  border: 1px solid var(--border); border-radius: 6px;
+  padding: 10px 12px; resize: vertical; box-sizing: border-box;
+}
+.editor-content:focus { outline: none; border-color: var(--primary); }
+.editor-actions {
+  margin-top: 10px; display: flex;
+  justify-content: flex-end; gap: 8px;
+}
+
 /* ===== Error ===== */
 .error-area {
   margin-top: 16px;

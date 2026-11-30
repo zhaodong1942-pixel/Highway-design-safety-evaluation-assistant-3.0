@@ -442,7 +442,7 @@
       const failMsg = failed ? (skillsFailedMsgs || {})[String(c.no)] || "技能执行失败" : "";
       li.innerHTML =
         '<div class="ch-line">' +
-        "<span>第" + c.no + "章 " + esc(c.title) + "</span>" +
+        '<span class="ch-edit-link" data-no="' + c.no + '" title="点击在线编辑本章（保存后导出即生效）">第' + c.no + "章 " + esc(c.title) + "</span>" +
         '<span class="ch-ops">' +
         '<button type="button" class="regen-chapter" data-no="' + c.no +
         '" title="按内置引擎重新生成本章（分章技能单章调用为后续版本，暂不接入）">重新生成</button>' +
@@ -450,6 +450,8 @@
         encodeURIComponent(c.file) + '">下载</a></span></div>' +
         (failed ? '<p class="fail-reason">⚠ ' + esc(failMsg) + "</p>" : "");
       li.querySelector(".regen-chapter").addEventListener("click", () => regenerateChapter(c.no));
+      // P0-3：点击章名进入在线编辑
+      li.querySelector(".ch-edit-link").addEventListener("click", () => openChapterEditor(c.no));
       ul.appendChild(li);
     });
   }
@@ -503,6 +505,94 @@
     $("#resultArea").scrollIntoView({ behavior: "smooth", block: "nearest" });
   }
 
+  // ============ 章节在线编辑（P0-3） ============
+  let editorNo = 0;
+  let editorTitle = "";
+  let editorOriginal = "";
+
+  function bindEditor() {
+    $("#btnEditorSave").addEventListener("click", saveChapter);
+    $("#btnEditorCancel").addEventListener("click", () => {
+      $("#chapterEditor").classList.add("hidden");
+    });
+  }
+
+  async function openChapterEditor(no) {
+    try {
+      const r = await fetch("/api/chapter/" + encodeURIComponent(pid) + "?no=" + no);
+      const j = await r.json();
+      if (!r.ok) throw new Error(j.error || "读取章节失败");
+      editorNo = no;
+      editorTitle = j.title || "";
+      editorOriginal = j.content;
+      $("#editorTitle").textContent = "第" + no + "章 " + editorTitle;
+      $("#editorMeta").textContent =
+        (j.skill ? "🧩 技能生成" : "内置引擎") + (j.edited ? " · 已人工编辑" : " · 未编辑");
+      $("#editorContent").value = j.content;
+      $("#chapterEditor").classList.remove("hidden");
+      $("#chapterEditor").scrollIntoView({ behavior: "smooth", block: "nearest" });
+    } catch (e) {
+      alert("打开章节编辑失败：" + e.message);
+    }
+  }
+
+  // markdown 表格行数（含表头行；| - : 空格组成的分隔行不计）
+  function countTableRows(md) {
+    let n = 0;
+    String(md).split("\n").forEach((line) => {
+      const t = line.trim();
+      if (t.startsWith("|") && !/^[|\s:\-]+$/.test(t)) n++;
+    });
+    return n;
+  }
+
+  function _escapeRe(s) {
+    return String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  }
+
+  // 章标题行存在性校验（P0-3 轻校验1）。
+  // 实测标题行格式不统一：技能章为「## 6 路侧」，内置章为「## 概述」，
+  // 故兼容三种形态：H2 行以章号开头 / 含「第N章」/ 含章标题。
+  function hasChapterHeading(content, no, title) {
+    const pat = "^##\\s+(" + no + "\\s|第\\s*" + no + "\\s*章" +
+      (title ? "|" + _escapeRe(title) : "") + ")";
+    return new RegExp(pat, "m").test(content);
+  }
+
+  async function saveChapter() {
+    if (!editorNo) return;
+    const content = $("#editorContent").value;
+    // 轻校验1：章标题行缺失 → 拦截（导出与模板填空依赖该标题定位章节）
+    if (!hasChapterHeading(content, editorNo, editorTitle)) {
+      alert("保存被拦截：未找到本章标题行（应为「## " + editorNo + " " + editorTitle
+        + "」「## 第" + editorNo + "章」或「## " + editorTitle + "」形态的 H2 行）。\n"
+        + "请恢复标题行后再保存。");
+      return;
+    }
+    // 轻校验2：表格行数变化 → confirm 确认
+    const before = countTableRows(editorOriginal);
+    const after = countTableRows(content);
+    if (before !== after &&
+        !confirm("检测到表格行数变化（" + before + " 行 → " + after + " 行）。\n"
+          + "表格行常与 V85 计算及汇总表联动，改动可能造成前后不一致。\n确定保存？")) {
+      return;
+    }
+    const fd = new FormData();
+    fd.append("pid", pid);
+    fd.append("no", editorNo);
+    fd.append("content", content);
+    try {
+      const r = await fetch("/api/save_chapter", { method: "POST", body: fd });
+      const j = await r.json();
+      if (!r.ok) throw new Error(j.error || "保存失败");
+      editorOriginal = content;
+      $("#editorMeta").textContent = "已保存 " + new Date().toLocaleTimeString();
+      await refreshChapterListFromProject();
+    } catch (e) {
+      alert("保存失败：" + e.message);
+    }
+  }
+
   // ============ 工具 ============
   function esc(s) {
     return String(s).replace(/[&<>"']/g, (c) => ({
@@ -515,6 +605,7 @@
     bindUploads();
     bindExtras();
     bindGen();
+    bindEditor();
     init();
   });
 })();
