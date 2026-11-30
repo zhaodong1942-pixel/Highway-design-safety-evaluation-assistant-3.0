@@ -191,6 +191,12 @@
   }
 
   // ---- 阶段1：生成分章 Markdown ----
+  // P0-1 任务化：后端改为后台线程执行，请求立即返回 started；
+  // 前端此后每 1s 轮询 GET /api/project/{pid}，用 progress_ratio 驱动进度条、
+  // progress 驱动文案；status 变为 chapters_ready / error 时停止并刷新章节列表。
+  let mdPollTimer = null;
+  let mdBtnOldLabel = "";
+
   async function generateChapters() {
     if (busy) return;
     const form = collectForm();
@@ -202,12 +208,12 @@
     busy = true;
     setGenBusy(true);
     const mdBtn = $("#btnGenMd");
-    const oldLabel = mdBtn.querySelector(".btn-label").textContent;
+    mdBtnOldLabel = mdBtn.querySelector(".btn-label").textContent;
     mdBtn.querySelector(".btn-label").textContent = "⏳ 生成中…";
     $("#progressArea").classList.remove("hidden");
     $("#errorArea").classList.add("hidden");
     $("#resultArea").classList.add("hidden");
-    setProgress(8, "正在提交分章生成任务…");
+    setProgress(4, "正在提交分章生成任务…");
 
     const fd = new FormData();
     fd.append("pid", pid);
@@ -215,30 +221,88 @@
     try {
       const r = await fetch("/api/generate_chapters", { method: "POST", body: fd });
       const j = await r.json();
-      if (!r.ok) throw new Error(j.error || "分章生成失败");
-      setProgress(100, j.status === "already_ready" ? "分章已就绪（缓存命中）" : "12 章分章生成完成");
-      // 阶段1 直接展示分章 md 下载列表（DOCX/全文需再点「一键生成」合并）
-      renderChapterList(j.chapters || []);
-      const dlDocx = $("#dlDocx"), dlFull = $("#dlFullMd");
-      dlDocx.href = "#";
-      dlDocx.textContent = "📘 完整 DOCX 请点「一键生成安全性评价报告」";
-      dlFull.href = "#";
-      dlFull.textContent = "📝 全文 Markdown 合并后提供下载";
-      $("#resultArea").classList.remove("hidden");
-      $("#resultArea").scrollIntoView({ behavior: "smooth", block: "nearest" });
-      const dtl = document.querySelector(".chapters-detail");
-      if (dtl) dtl.open = true;
-      await refreshGenButtons();
+      if (!r.ok) throw new Error(j.error || "分章生成任务提交失败");
+      if (j.status === "already_ready") {
+        // 缓存命中：后端同步返回，直接展示（旧语义保留）
+        showMdResult(j.chapters || [], "分章已就绪（缓存命中）");
+        mdTaskDone();
+      } else {
+        // 任务已在后台启动：开始真实进度轮询
+        setProgress(6, "任务已提交，等待后台生成…");
+        startMdPolling();
+      }
     } catch (e) {
       setProgress(0, "");
       $("#errorArea").classList.remove("hidden");
       $("#errorArea").textContent = "❌ " + e.message;
-    } finally {
-      busy = false;
-      setGenBusy(false);
-      mdBtn.querySelector(".btn-label").textContent = oldLabel;
-      refreshGenButtons();
+      mdTaskDone();
     }
+  }
+
+  function startMdPolling() {
+    stopMdPolling();
+    mdPollTimer = setInterval(pollMdProgress, 1000);
+  }
+
+  function stopMdPolling() {
+    if (mdPollTimer) {
+      clearInterval(mdPollTimer);
+      mdPollTimer = null;
+    }
+  }
+
+  async function pollMdProgress() {
+    try {
+      const r = await fetch("/api/project/" + encodeURIComponent(pid));
+      if (!r.ok) return; // 单次轮询失败忽略，下一轮重试
+      const j = await r.json();
+      // 用后端真实进度驱动进度条与文案
+      const ratio = Math.round((j.progress_ratio || 0) * 100);
+      if (j.progress) setProgress(ratio, j.progress);
+      if (j.status === "chapters_ready") {
+        // 终态：从 chapters_ready 重建章节列表并停止轮询
+        const ready = j.chapters_ready || {};
+        const chapters = Object.keys(ready).sort((a, b) => a - b).map((k) => ({
+          no: Number(k),
+          title: (ready[k] || {}).title || "",
+          file: String((ready[k] || {}).path || "").split(/[\\/]/).pop(),
+        }));
+        showMdResult(chapters, j.progress || "12 章分章生成完成");
+        mdTaskDone();
+      } else if (j.status === "error") {
+        stopMdPolling();
+        setProgress(0, "");
+        $("#errorArea").classList.remove("hidden");
+        $("#errorArea").textContent = "❌ 分章生成失败：" + (j.progress || "未知原因");
+        mdTaskDone();
+      }
+    } catch (e) { /* 单次轮询异常忽略，下一轮重试 */ }
+  }
+
+  // 分章任务收尾：停轮询、恢复按钮、刷新生成按钮可用性
+  function mdTaskDone() {
+    stopMdPolling();
+    busy = false;
+    setGenBusy(false);
+    const mdBtn = $("#btnGenMd");
+    if (mdBtnOldLabel) mdBtn.querySelector(".btn-label").textContent = mdBtnOldLabel;
+    refreshGenButtons();
+  }
+
+  // 展示分章结果（缓存命中与轮询终态共用）
+  function showMdResult(chapters, text) {
+    setProgress(100, text || "12 章分章生成完成");
+    // 阶段1 直接展示分章 md 下载列表（DOCX/全文需再点「一键生成」合并）
+    renderChapterList(chapters || []);
+    const dlDocx = $("#dlDocx"), dlFull = $("#dlFullMd");
+    dlDocx.href = "#";
+    dlDocx.textContent = "📘 完整 DOCX 请点「一键生成安全性评价报告」";
+    dlFull.href = "#";
+    dlFull.textContent = "📝 全文 Markdown 合并后提供下载";
+    $("#resultArea").classList.remove("hidden");
+    $("#resultArea").scrollIntoView({ behavior: "smooth", block: "nearest" });
+    const dtl = document.querySelector(".chapters-detail");
+    if (dtl) dtl.open = true;
   }
 
   // ---- 阶段2：合并分章 → 完整报告（DOCX + 全文 MD + ZIP） ----

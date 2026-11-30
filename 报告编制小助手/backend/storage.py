@@ -3,10 +3,18 @@
 import os
 import json
 import shutil
+import threading
 import uuid
 import time
 
 from config import DATA_DIR, UPLOAD_SUBDIRS
+
+# meta.json 读写锁（P0-1 2026-11-30）：分章生成改为后台线程后，生成线程与前端
+# 轮询/上传请求会并发读写 meta.json。此前无锁：json.dump 半写期间被并发读取会
+# 拿到半截 JSON（get_meta 返回 None → 误报「项目会话不存在」），并发写还会相互
+# 覆盖丢字段。单进程内一把全局 RLock 足够（用 RLock 是因 set_meta/save_upload/
+# set_chapters_ready 内部会递归调用 get_meta/_save_meta，需可重入）。
+_META_LOCK = threading.RLock()
 
 
 def new_project():
@@ -30,8 +38,9 @@ def meta_path(pid):
 
 
 def _save_meta(root, meta):
-    with open(os.path.join(root, "meta.json"), "w", encoding="utf-8") as f:
-        json.dump(meta, f, ensure_ascii=False, indent=2)
+    with _META_LOCK:
+        with open(os.path.join(root, "meta.json"), "w", encoding="utf-8") as f:
+            json.dump(meta, f, ensure_ascii=False, indent=2)
 
 
 def get_meta(pid):
@@ -39,17 +48,19 @@ def get_meta(pid):
     if not os.path.exists(mp):
         return None
     try:
-        with open(mp, encoding="utf-8") as f:
-            return json.load(f)
+        with _META_LOCK:
+            with open(mp, encoding="utf-8") as f:
+                return json.load(f)
     except (json.JSONDecodeError, UnicodeDecodeError, ValueError):
         # 生成过程中 meta.json 可能被瞬时清空/半写，读不到就按无元数据处理，避免 500
         return None
 
 
 def set_meta(pid, **kw):
-    meta = get_meta(pid) or {"pid": pid}
-    meta.update(kw)
-    _save_meta(project_root(pid), meta)
+    with _META_LOCK:
+        meta = get_meta(pid) or {"pid": pid}
+        meta.update(kw)
+        _save_meta(project_root(pid), meta)
 
 
 def save_upload(pid, category, filename, content: bytes):
@@ -59,15 +70,16 @@ def save_upload(pid, category, filename, content: bytes):
     dest = os.path.join(project_root(pid), "uploads", sub, safe)
     with open(dest, "wb") as f:
         f.write(content)
-    meta = get_meta(pid)
-    meta.setdefault("files", {})[safe] = {
-        "category": category,
-        "path": dest,
-        "size": len(content),
-        "time": time.strftime("%Y-%m-%d %H:%M:%S"),
-    }
-    meta["upload_version"] = meta.get("upload_version", 0) + 1
-    _save_meta(project_root(pid), meta)
+    with _META_LOCK:
+        meta = get_meta(pid)
+        meta.setdefault("files", {})[safe] = {
+            "category": category,
+            "path": dest,
+            "size": len(content),
+            "time": time.strftime("%Y-%m-%d %H:%M:%S"),
+        }
+        meta["upload_version"] = meta.get("upload_version", 0) + 1
+        _save_meta(project_root(pid), meta)
     return dest
 
 
@@ -103,8 +115,9 @@ def list_projects():
         mp = os.path.join(root, "meta.json")
         if not os.path.exists(mp):
             continue
-        with open(mp, encoding="utf-8") as f:
-            meta = json.load(f)
+        with _META_LOCK:
+            with open(mp, encoding="utf-8") as f:
+                meta = json.load(f)
         out.append({
             "pid": name,
             "created": meta.get("created"),
@@ -135,22 +148,23 @@ def get_chapters_ready(pid):
 
 def set_chapters_ready(pid, results, upload_version=None):
     """写分章状态缓存（results: [{no, title, md, path, skill}]），并记录生成时的上传版本"""
-    meta = get_meta(pid) or {}
-    if upload_version is None:
-        upload_version = meta.get("upload_version", 0)
-    ready = {}
-    for r in results:
-        no = str(r.get("no"))
-        p = r.get("path")
-        ready[no] = {
-            "ok": bool(r.get("md") and p and os.path.exists(p)),
-            "path": p,
-            "size": os.path.getsize(p) if p and os.path.exists(p) else 0,
-            "title": r.get("title", ""),
-            "skill": bool(r.get("skill")),
-            "gen_at": time.strftime("%Y-%m-%d %H:%M:%S"),
-        }
-    meta["chapters_ready"] = ready
-    meta["chapters_version"] = upload_version
-    _save_meta(project_root(pid), meta)
-    return ready
+    with _META_LOCK:
+        meta = get_meta(pid) or {}
+        if upload_version is None:
+            upload_version = meta.get("upload_version", 0)
+        ready = {}
+        for r in results:
+            no = str(r.get("no"))
+            p = r.get("path")
+            ready[no] = {
+                "ok": bool(r.get("md") and p and os.path.exists(p)),
+                "path": p,
+                "size": os.path.getsize(p) if p and os.path.exists(p) else 0,
+                "title": r.get("title", ""),
+                "skill": bool(r.get("skill")),
+                "gen_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            }
+        meta["chapters_ready"] = ready
+        meta["chapters_version"] = upload_version
+        _save_meta(project_root(pid), meta)
+        return ready

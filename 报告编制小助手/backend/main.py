@@ -352,12 +352,24 @@ def generate(pid: str = Form(..., pattern=_PID_PATTERN), form_json: str = Form("
 
 
 # ---------------- 两阶段生成：分章 Markdown（阶段1） ----------------
+# 分章生成任务化（P0-1 2026-11-30）：改为后台线程执行，HTTP 请求立即返回
+# {"status":"started"}，前端改为轮询 GET /api/project/{pid} 消费已有的
+# progress/progress_ratio 字段驱动进度条。
+# _GENERATING_PIDS 记录正在后台生成分章的 pid，防止同一 pid 重复提交
+# （重复提交返回 409 busy）。
+_GENERATING_PIDS = set()
+_GENERATING_PIDS_GUARD = threading.Lock()
+
+
 @app.post("/api/generate_chapters")
 def generate_chapters(pid: str = Form(..., pattern=_PID_PATTERN), form_json: str = Form("{}"),
                             force: bool = Form(False)):
     """阶段1：仅生成 12 章分章 md + MDSS 校验，不合并、不生成 DOCX。
 
-    缓存命中（12 章均已生成且基础资料未变、未强制）→ 直接返回 already_ready，不重算。
+    P0-1 任务化：请求立即返回 {"status":"started"}，实际生成在后台线程执行，
+    进度通过 GET /api/project/{pid} 的 progress/progress_ratio 轮询获取。
+    缓存命中（12 章均已生成且基础资料未变、未强制）→ 仍同步返回 already_ready，不重算。
+    同一 pid 已有后台任务 → 409 busy。
     """
     meta = storage.get_meta(pid)
     if not meta:
@@ -373,46 +385,82 @@ def generate_chapters(pid: str = Form(..., pattern=_PID_PATTERN), form_json: str
     if not storage.list_uploads(pid, "data"):
         return JSONResponse({"error": "未上传基础资料，无法生成分章"}, status_code=400)
 
-    def progress(msg, ratio=0.5):
-        storage.set_meta(pid, progress=msg, progress_ratio=ratio)
-
-    # 并发保护：同 /api/generate，避免并行写 md/ 相互覆盖
-    lock = _gen_lock(pid)
-    if not lock.acquire(blocking=False):
-        return JSONResponse({"error": "该项目正在生成中，请等待当前任务完成后再试"},
-                            status_code=409)
-    try:
-        # 缓存命中检查
-        ready, stale, upver = storage.get_chapters_ready(pid)
-        if not force and not stale and ready and all(v.get("ok") for v in ready.values()):
-            return {"status": "already_ready",
-                    "chapters": [{"no": int(k), "title": ready[k].get("title", ""),
-                                  "file": os.path.basename(ready[k]["path"])}
-                                 for k in sorted(ready, key=int)]}
-
-        storage.set_meta(pid, status="generating")
-        progress("解析基础资料…", 0.15)
-        files, data, v85_result, root, md_dir, out_dir, skill_dir = _prepare_context(pid, form)
-        progress("逐章生成 md（调用分章技能）…", 0.6)
-        ch_results = chapters.generate_all(
-            data.get("project_name", ""), data, form, v85_result, md_dir,
-            progress, files=files, skill_work_dir=skill_dir)
-        ready = storage.set_chapters_ready(pid, ch_results)
-        project_name = form.get("project_name") or data.get("project_name") or "公路项目"
-        storage.set_meta(pid, status="chapters_ready", project_name=project_name, form=form,
-                         v85_ok=v85_result.get("ok"), v85_error=v85_result.get("error"),
-                         progress="分章生成完成", progress_ratio=1.0)
-        return {"status": "chapters_ready",
+    # 缓存命中检查（同步快速返回，不启动后台任务）
+    ready, stale, upver = storage.get_chapters_ready(pid)
+    if not force and not stale and ready and all(v.get("ok") for v in ready.values()):
+        return {"status": "already_ready",
                 "chapters": [{"no": int(k), "title": ready[k].get("title", ""),
                               "file": os.path.basename(ready[k]["path"])}
                              for k in sorted(ready, key=int)]}
-    except Exception:
-        traceback.print_exc()
-        storage.set_meta(pid, status="error", progress="分章生成失败")
-        return JSONResponse({"error": "分章生成失败：%s" % traceback.format_exc(limit=3)},
-                            status_code=500)
+
+    # 防重复提交：登记与检查原子完成，避免并发请求双双通过
+    with _GENERATING_PIDS_GUARD:
+        if pid in _GENERATING_PIDS:
+            return JSONResponse({"status": "busy",
+                                 "error": "该项目正在生成分章，请等待当前任务完成"},
+                                status_code=409)
+        _GENERATING_PIDS.add(pid)
+
+    # 后台线程执行生成主体；请求立即返回（旧同步语义不再阻塞等待完成）
+    threading.Thread(target=_generate_chapters_task, args=(pid, form),
+                     name="gen-chapters-%s" % pid, daemon=True).start()
+    return {"status": "started", "progress": "任务已提交", "progress_ratio": 0}
+
+
+def _generate_chapters_task(pid, form):
+    """分章生成后台线程主体（P0-1 任务化，逻辑与原同步实现一致）。
+
+    - 沿用按 pid 的互斥锁，避免与一键生成/完整报告并发写 md/ 导致产物损坏
+    - 成败均把终态落盘（chapters_ready / error），前端靠轮询感知
+    - 结束时从 _GENERATING_PIDS 撤销登记并释放锁
+    """
+    lock = _gen_lock(pid)
+    try:
+        if not lock.acquire(blocking=False):
+            # 与一键生成/完整报告撞车：置 error 终态，避免前端轮询永不停止
+            storage.set_meta(pid, status="error",
+                             progress="已有其他生成任务在进行，本次分章生成未启动")
+            return
+
+        def progress(msg, ratio=0.5):
+            storage.set_meta(pid, progress=msg, progress_ratio=ratio)
+
+        try:
+            storage.set_meta(pid, status="generating")
+            progress("解析基础资料…", 0.15)
+            files, data, v85_result, root, md_dir, out_dir, skill_dir = _prepare_context(pid, form)
+            progress("逐章生成 md（调用分章技能）…", 0.6)
+            ch_results = chapters.generate_all(
+                data.get("project_name", ""), data, form, v85_result, md_dir,
+                progress, files=files, skill_work_dir=skill_dir)
+            ready = storage.set_chapters_ready(pid, ch_results)
+            project_name = form.get("project_name") or data.get("project_name") or "公路项目"
+            storage.set_meta(pid, status="chapters_ready", project_name=project_name, form=form,
+                             v85_ok=v85_result.get("ok"), v85_error=v85_result.get("error"),
+                             progress="分章生成完成", progress_ratio=1.0)
+        except Exception:
+            traceback.print_exc()
+            storage.set_meta(pid, status="error", progress="分章生成失败")
     finally:
         lock.release()
+        with _GENERATING_PIDS_GUARD:
+            _GENERATING_PIDS.discard(pid)
+
+
+def _recover_interrupted_generations():
+    """启动恢复（P0-1）：服务被强杀/崩溃重启后，后台线程已不存在，但会话 meta
+    可能永远停留在 status=generating，前端轮询将永久等待（强杀后卡死）。
+    启动时扫描全部会话，把 generating 改为 error，progress 标注「上次生成中断」。"""
+    data_dir = storage.DATA_DIR
+    if not os.path.isdir(data_dir):
+        return
+    for name in os.listdir(data_dir):
+        meta = storage.get_meta(name)
+        if meta and meta.get("status") == "generating":
+            storage.set_meta(name, status="error",
+                             progress="上次生成中断（服务重启），请重新生成",
+                             progress_ratio=0)
+            print("[启动恢复] 会话 %s 上次生成中断，已标记为 error" % name)
 
 
 # ---------------- 两阶段生成：完整报告（阶段2：合并 + DOCX） ----------------
@@ -581,6 +629,8 @@ def download(pid: str = Path(..., pattern=_PID_PATTERN), kind: str = "docx", cha
 
 
 if __name__ == "__main__":
+    # 启动恢复（P0-1）：把上次强杀/崩溃遗留的 generating 会话标记为 error
+    _recover_interrupted_generations()
     print("=" * 60)
     print("  公路项目安全性评价报告编制小助手")
     print("  服务地址: http://%s:%d" % (HOST, PORT))
