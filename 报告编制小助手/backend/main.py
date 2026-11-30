@@ -599,6 +599,11 @@ def save_chapter(pid: str = Form(..., pattern=_PID_PATTERN), no: int = Form(...)
     path = entry["path"]
     if not os.path.exists(path):
         return JSONResponse({"error": "章节文件不存在"}, status_code=404)
+    # 换行规范化（2026-11-30 修）：浏览器 multipart 提交会把 textarea 的 LF 规范化
+    # 为 CRLF，而 Windows 文本模式写入再把每个 \n 写成 \r\n → 磁盘出现 \r\r\n、
+    # 文本模式读回时换行翻倍（每次浏览器保存 md 空行翻倍，并带进导出的 docx）。
+    # 统一归一为 LF 后再写（磁盘与其他生成器一致，仍由文本模式落为 CRLF）。
+    content = content.replace("\r\n", "\n").replace("\r", "\n")
     with open(path, "w", encoding="utf-8") as f:
         f.write(content)
     entry["edited"] = True
