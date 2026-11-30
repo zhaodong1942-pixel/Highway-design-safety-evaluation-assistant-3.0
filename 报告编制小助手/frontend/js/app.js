@@ -19,14 +19,86 @@
   };
 
   // ============ 初始化 ============
+  // 会话续用：此前每次页面加载都 POST /api/project 新建空白会话，历史成果永远看不到。
+  // 现改为三级回退：地址栏 ?pid= 指定 → 最近一个有分章成果的会话 → 新建；
+  // 最终 pid 固定到地址栏（history.replaceState），刷新/分享均回到同一会话。
   async function init() {
     checkHealth();
+    setInterval(checkHealth, 5000);
     try {
-      const r = await fetch("/api/project", { method: "POST" });
-      pid = (await r.json()).pid;
+      pid = new URLSearchParams(location.search).get("pid");
+      let st = pid ? await fetchProject(pid) : null;
+      if (!st) pid = null;
+      if (!pid) {
+        const list = (await (await fetch("/api/projects")).json()).projects || [];
+        const hit = list.find((p) => p.status === "chapters_ready" || p.status === "done");
+        if (hit) {
+          pid = hit.pid;
+          st = await fetchProject(pid);
+        }
+      }
+      if (!pid) {
+        pid = (await (await fetch("/api/project", { method: "POST" })).json()).pid;
+      }
+      history.replaceState(null, "", "?pid=" + encodeURIComponent(pid));
+      if (st) restoreSession(st);
       refreshGenButtons();
     } catch (e) {
       markDot("err");
+    }
+  }
+
+  async function fetchProject(id) {
+    const r = await fetch("/api/project/" + encodeURIComponent(id));
+    return r.ok ? r.json() : null;
+  }
+
+  // 表单字段 id → meta.form 键（回填历史会话表单用；与 collectForm 对应）
+  const FORM_FIELD_MAP = {
+    f_project_name: "project_name", f_consultant: "consultant", f_project_no: "project_no",
+    f_design_speed: "design_speed", f_road_class: "road_class", f_route_length: "route_length",
+    f_start_stake: "start_stake", f_end_stake: "end_stake", f_eval_stage: "eval_stage",
+    f_traffic_volume: "traffic_volume", f_work_time: "work_time", f_report_date: "report_date",
+  };
+
+  // 载入历史会话：回填表单、上传汇总；有分章成果则直接展示章节列表与下载入口
+  function restoreSession(st) {
+    const form = st.form || {};
+    Object.keys(FORM_FIELD_MAP).forEach((id) => {
+      const el = $("#" + id);
+      const v = form[FORM_FIELD_MAP[id]];
+      if (el && v) el.value = v;
+    });
+    refreshUploadSummary();
+    const cnt = applyProjectStatus(st);
+    if (!cnt) {
+      // 无成果但上次有中断/失败记录：把服务端 progress 原因亮出来
+      if (st.status === "error" && st.progress) {
+        $("#errorArea").classList.remove("hidden");
+        $("#errorArea").textContent = "❌ " + st.progress;
+      }
+      return;
+    }
+    $("#resultArea").classList.remove("hidden");
+    setResultLinks(st);
+    const dtl = document.querySelector(".chapters-detail");
+    if (dtl) dtl.open = true;
+  }
+
+  // 结果区下载链接：已合成完整报告 → 真实下载；否则提示去生成
+  function setResultLinks(st) {
+    const enc = encodeURIComponent(pid);
+    const dlDocx = $("#dlDocx"), dlFull = $("#dlFullMd");
+    if (st.status === "done" && (st.output || {}).docx) {
+      dlDocx.href = "/api/download/" + enc + "?kind=docx";
+      dlDocx.textContent = "📘 下载 Word 报告（.docx）";
+      dlFull.href = "/api/download/" + enc + "?kind=full_md";
+      dlFull.textContent = "📝 下载全文 Markdown";
+    } else {
+      dlDocx.href = "#";
+      dlDocx.textContent = "📘 完整 DOCX 请点「一键生成安全性评价报告」";
+      dlFull.href = "#";
+      dlFull.textContent = "📝 全文 Markdown 合并后提供下载";
     }
   }
 
@@ -173,6 +245,16 @@
         + (f.design_speed ? "\n  设计速度：" + f.design_speed + " km/h" : "")
         + (f.road_class ? "\n  公路等级：" + f.road_class : ""));
     });
+    // 新建会话（会话续用后必须有出口）：创建空白会话并带 ?pid= 重新进入
+    $("#btnNewSession").addEventListener("click", async () => {
+      if (busy) return;
+      try {
+        const r = await fetch("/api/project", { method: "POST" });
+        location.href = "?pid=" + (await r.json()).pid;
+      } catch (e) {
+        alert("新建会话失败：" + e.message);
+      }
+    });
   }
 
   // ============ 生成（两阶段：分章 Markdown → 完整报告） ============
@@ -200,6 +282,10 @@
   // progress 驱动文案；status 变为 chapters_ready / error 时停止并刷新章节列表。
   let mdPollTimer = null;
   let mdBtnOldLabel = "";
+  // 轮询健壮性：此前轮询失败被静默忽略，服务在生成途中被停/网络中断时界面会
+  // 永远停在「⏳ 生成中…」。现对连续失败计数，达阈值即停止并提示服务连接中断。
+  const MD_POLL_MAX_FAILS = 10;
+  let mdPollFails = 0;
 
   async function generateChapters() {
     if (busy) return;
@@ -246,6 +332,7 @@
 
   function startMdPolling() {
     stopMdPolling();
+    mdPollFails = 0;
     mdPollTimer = setInterval(pollMdProgress, 1000);
   }
 
@@ -259,8 +346,9 @@
   async function pollMdProgress() {
     try {
       const r = await fetch("/api/project/" + encodeURIComponent(pid));
-      if (!r.ok) return; // 单次轮询失败忽略，下一轮重试
+      if (!r.ok) throw new Error("HTTP " + r.status);
       const j = await r.json();
+      mdPollFails = 0; // 单次失败忽略、下一轮重试；成功即清零
       // 用后端真实进度驱动进度条与文案
       const ratio = Math.round((j.progress_ratio || 0) * 100);
       if (j.progress) setProgress(ratio, j.progress);
@@ -276,7 +364,17 @@
         $("#errorArea").textContent = "❌ 分章生成失败：" + (j.progress || "未知原因");
         mdTaskDone();
       }
-    } catch (e) { /* 单次轮询异常忽略，下一轮重试 */ }
+    } catch (e) {
+      // 连续失败达阈值：停止轮询并给出明确提示（服务被停/网络中断）
+      if (++mdPollFails >= MD_POLL_MAX_FAILS) {
+        stopMdPolling();
+        setProgress(0, "");
+        $("#errorArea").classList.remove("hidden");
+        $("#errorArea").textContent = "❌ 服务连接中断（连续 " + MD_POLL_MAX_FAILS
+          + " 次无响应），请检查服务是否运行后刷新页面";
+        mdTaskDone();
+      }
+    }
   }
 
   // 分章任务收尾：停轮询、恢复按钮、刷新生成按钮可用性
@@ -292,20 +390,25 @@
   // 从项目状态刷新章节列表（P0-2）：同步技能失败章上报与 chapters_ready
   async function refreshChapterListFromProject() {
     try {
-      const r = await fetch("/api/project/" + encodeURIComponent(pid));
-      if (!r.ok) return null;
-      const j = await r.json();
-      skillsFailed = j.skills_failed || [];
-      skillsFailedMsgs = j.skills_failed_msgs || {};
-      const ready = j.chapters_ready || {};
-      const chapters = Object.keys(ready).sort((a, b) => a - b).map((k) => ({
-        no: Number(k),
-        title: (ready[k] || {}).title || "",
-        file: String((ready[k] || {}).path || "").split(/[\\/]/).pop(),
-      }));
-      renderChapterList(chapters);
+      const j = await fetchProject(pid);
+      if (!j) return null;
+      applyProjectStatus(j);
       return j;
     } catch (e) { return null; }
+  }
+
+  // 把项目状态应用到章节列表（技能失败高亮 + chapters_ready），返回就绪章数
+  function applyProjectStatus(st) {
+    skillsFailed = st.skills_failed || [];
+    skillsFailedMsgs = st.skills_failed_msgs || {};
+    const ready = st.chapters_ready || {};
+    const chapters = Object.keys(ready).sort((a, b) => a - b).map((k) => ({
+      no: Number(k),
+      title: (ready[k] || {}).title || "",
+      file: String((ready[k] || {}).path || "").split(/[\\/]/).pop(),
+    }));
+    renderChapterList(chapters);
+    return Object.values(ready).filter((v) => v && v.ok).length;
   }
 
   // 单章重生成（P0-2，内置引擎口径）：调用 POST /api/generate_chapter

@@ -110,6 +110,8 @@ def project_status(pid: str = Path(..., pattern=_PID_PATTERN)):
         "upload_version": upver,
         "progress": meta.get("progress", ""),
         "progress_ratio": meta.get("progress_ratio", 0),
+        # 会话续用：前端载入历史会话时回填表单（增量字段，旧会话无 form → {}）
+        "form": meta.get("form") or {},
         # 技能失败章上报（P0-2，增量字段）：分章/单章流程写 meta 顶层；
         # 整本流程回退读 output（旧会话两处皆无 → 空值，不报错）
         "skills_failed": meta.get("skills_failed",
