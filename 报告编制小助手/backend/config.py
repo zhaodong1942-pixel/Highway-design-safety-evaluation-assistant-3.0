@@ -7,7 +7,8 @@ FRONTEND_DIR = os.path.join(BASE_DIR, "frontend")
 DATA_DIR = os.path.join(BASE_DIR, "data")
 
 HOST = "127.0.0.1"
-PORT = 8015
+# 独立项目副本：8016，避免与原项目（8015）并行运行冲突
+PORT = 8016
 
 # 上传文件分类目录
 UPLOAD_SUBDIRS = {
@@ -18,14 +19,16 @@ UPLOAD_SUBDIRS = {
 }
 
 # 默认输出模板（模板基底生成）：优先用用户上传的 template 分类文件，无则用此默认模板
+# 2026-11-30 独立项目化：模板随仓库入库（backend/assets/），不再依赖项目目录外的 02通用模板
 DEFAULT_TEMPLATE = os.path.join(
-    BASE_DIR, "..", "..", "02通用模板", "公路施工图设计安全性评价--通用模版.docx")
+    BASE_DIR, "backend", "assets", "公路施工图设计安全性评价--通用模版.docx")
 DEFAULT_TEMPLATE = os.path.abspath(DEFAULT_TEMPLATE)
 
 # ---- 第1~3章一致性校验（MDSS，与提示词版 golden 样例比对） ----
 # golden 样例路径：为空则生成时不启用校验；指定后 generate_all 生成第1~3章自动比对
+# 2026-11-30 独立项目化：golden 样例随仓库入库（golden/），不再依赖项目目录外的 04报告编制
 GOLDEN_CH1_3 = os.path.join(
-    BASE_DIR, "..", "..", "04报告编制", "md文件",
+    BASE_DIR, "golden",
     "G000PTXZZZZ公路改扩建工程两阶段施工图设计安全性评价报告_第1至3章.md")
 GOLDEN_CH1_3 = os.path.abspath(GOLDEN_CH1_3)
 # 白名单：golden 特有、源文件无依据、允许目标缺失的数据点（逗号分隔，见 docs/generate_rules.md）
@@ -48,7 +51,7 @@ CONSISTENCY_ALLOW = "1%,1.4%,20%,27%,3处,4个,2036,K26+730～K26+830,48.7km/h,1
 
 # ---- 第4~12章一致性校验 golden 样例（提示词版单章 md） ----
 # 章号 → golden 文件路径；未配置的章不启用校验（生成时跳过）
-_GOLDEN_DIR = os.path.join(BASE_DIR, "..", "..", "04报告编制", "md文件")
+_GOLDEN_DIR = os.path.join(BASE_DIR, "golden")
 GOLDEN_CHAPTERS = {
     4: "G000PTXZZZZ公路改扩建工程两阶段施工图设计安全性评价报告_第4章_运行速度协调性评价.md",
     5: "G000PTXZZZZ公路改扩建工程两阶段施工图设计安全性评价报告_第5章_路线.md",
