@@ -81,20 +81,21 @@
     }
     $("#resultArea").classList.remove("hidden");
     setResultLinks(st);
-    const dtl = document.querySelector(".chapters-detail");
-    if (dtl) dtl.open = true;
   }
 
-  // 结果区下载链接：已合成完整报告 → 真实下载；否则提示去生成
+  // 结果区按状态说话：标题 + 下载链接。已合成完整报告 → 真实下载；否则提示去生成
   function setResultLinks(st) {
     const enc = encodeURIComponent(pid);
     const dlDocx = $("#dlDocx"), dlFull = $("#dlFullMd");
-    if (st.status === "done" && (st.output || {}).docx) {
+    const docx = st.docx || (st.output || {}).docx;
+    if (st.status === "done" && docx) {
+      $("#resultTitle").textContent = "✅ 完整报告已生成";
       dlDocx.href = "/api/download/" + enc + "?kind=docx";
       dlDocx.textContent = "📘 下载 Word 报告（.docx）";
       dlFull.href = "/api/download/" + enc + "?kind=full_md";
       dlFull.textContent = "📝 下载全文 Markdown";
     } else {
+      $("#resultTitle").textContent = "✅ 分章已就绪，可在下方章节列表在线审核编辑";
       dlDocx.href = "#";
       dlDocx.textContent = "📘 完整 DOCX 请点「一键生成安全性评价报告」";
       dlFull.href = "#";
@@ -406,6 +407,8 @@
       no: Number(k),
       title: (ready[k] || {}).title || "",
       file: String((ready[k] || {}).path || "").split(/[\\/]/).pop(),
+      edited: !!(ready[k] || {}).edited,
+      skill: !!(ready[k] || {}).skill,
     }));
     renderChapterList(chapters);
     return Object.values(ready).filter((v) => v && v.ok).length;
@@ -430,6 +433,8 @@
       if (!r.ok) throw new Error(j.error || "重新生成失败");
       // 成功：刷新章节列表（其余章缓存不动；失败高亮/原因同步更新）
       await refreshChapterListFromProject();
+      // 若重生成的是编辑器当前打开的章：重新载入编辑器，避免旧内容覆盖新成果
+      if (editorNo === no) await openChapterEditor(no);
     } catch (e) {
       alert("第" + no + "章重新生成失败：" + e.message);
     } finally {
@@ -445,16 +450,10 @@
   function showMdResult(chapters, text) {
     setProgress(100, text || "12 章分章生成完成");
     if (chapters) renderChapterList(chapters);
-    // 阶段1 直接展示分章 md 下载列表（DOCX/全文需再点「一键生成」合并）
-    const dlDocx = $("#dlDocx"), dlFull = $("#dlFullMd");
-    dlDocx.href = "#";
-    dlDocx.textContent = "📘 完整 DOCX 请点「一键生成安全性评价报告」";
-    dlFull.href = "#";
-    dlFull.textContent = "📝 全文 Markdown 合并后提供下载";
+    // 阶段1：DOCX/全文需再点「一键生成」合并，标题与链接按「分章就绪」状态展示
+    setResultLinks({ status: "chapters_ready" });
     $("#resultArea").classList.remove("hidden");
     $("#resultArea").scrollIntoView({ behavior: "smooth", block: "nearest" });
-    const dtl = document.querySelector(".chapters-detail");
-    if (dtl) dtl.open = true;
   }
 
   // ---- 阶段2：合并分章 → 完整报告（DOCX + 全文 MD + ZIP） ----
@@ -477,7 +476,7 @@
       const j = await r.json();
       if (!r.ok) throw new Error(j.error || "完整报告生成失败");
       setProgress(100, "完整报告已生成");
-      renderResult(j);
+      await renderResult(j);
       $("#resultArea").scrollIntoView({ behavior: "smooth", block: "nearest" });
     } catch (e) {
       setProgress(0, "");
@@ -543,9 +542,18 @@
       const failed = (skillsFailed || []).map(Number).includes(Number(c.no));
       if (failed) li.classList.add("ch-fail");
       const failMsg = failed ? (skillsFailedMsgs || {})[String(c.no)] || "技能执行失败" : "";
+      // 章节状态徽标：已人工编辑 / 内置引擎生成（技能章不标，为默认口径）
+      let badges = "";
+      if (c.edited) badges += '<span class="ch-badge edited" title="该章已人工编辑，导出按编辑后内容">已编辑</span>';
+      if (c.skill === false && c.no >= 5 && c.no <= 11) {
+        badges += '<span class="ch-badge builtin" title="本章由内置引擎生成（未使用分章技能）">内置</span>';
+      }
       li.innerHTML =
         '<div class="ch-line">' +
-        '<span class="ch-edit-link" data-no="' + c.no + '" title="点击在线编辑本章（保存后导出即生效）">第' + c.no + "章 " + esc(c.title) + "</span>" +
+        '<span class="ch-name">' +
+        '<button type="button" class="ch-edit-link" data-no="' + c.no +
+        '" title="点击在线编辑本章（保存后导出即生效）">✎ 第' + c.no + "章 " + esc(c.title) + "</button>" +
+        badges + "</span>" +
         '<span class="ch-ops">' +
         '<button type="button" class="regen-chapter" data-no="' + c.no +
         '" title="按内置引擎重新生成本章（分章技能单章调用为后续版本，暂不接入）">重新生成</button>' +
@@ -559,15 +567,11 @@
     });
   }
 
-  function renderResult(j) {
+  async function renderResult(j) {
     $("#resultArea").classList.remove("hidden");
-    const enc = encodeURIComponent(pid);
-    $("#dlDocx").href = "/api/download/" + enc + "?kind=docx";
-    $("#dlFullMd").href = "/api/download/" + enc + "?kind=full_md";
-    // 同步技能失败上报（整本响应字段，口径不变）
-    skillsFailed = j.skills_failed || [];
-    skillsFailedMsgs = j.skills_failed_msgs || {};
-    renderChapterList(j.chapters);
+    setResultLinks(j);
+    // 章节列表改从项目状态取（带 edited/skill 徽标；口径以服务端缓存为准）
+    await refreshChapterListFromProject();
 
     const note = $("#v85Note");
     if (j.v85_ok === true) {
@@ -611,16 +615,47 @@
   // ============ 章节在线编辑（P0-3） ============
   let editorNo = 0;
   let editorTitle = "";
-  let editorOriginal = "";
+  let editorOriginal = "";   // 上次载入/保存的内容（脏检查与表格行数基线）
+  let editorBaseMeta = "";   // 编辑器状态栏的基础文案（来源 · 是否已编辑）
 
   function bindEditor() {
     $("#btnEditorSave").addEventListener("click", saveChapter);
-    $("#btnEditorCancel").addEventListener("click", () => {
-      $("#chapterEditor").classList.add("hidden");
+    $("#editorContent").addEventListener("input", updateEditorDirty);
+    $("#btnEditorCancel").addEventListener("click", closeEditor);
+    // 离开保护：编辑器有未保存修改时，刷新/关闭页面弹浏览器原生确认
+    window.addEventListener("beforeunload", (e) => {
+      if (!isEditorDirty()) return;
+      e.preventDefault();
+      e.returnValue = "";
     });
   }
 
+  // 编辑器是否打开且有未保存修改
+  function isEditorDirty() {
+    return !!editorNo && !$("#chapterEditor").classList.contains("hidden")
+      && $("#editorContent").value !== editorOriginal;
+  }
+
+  // 状态栏 + 保存按钮随「是否有未保存修改」联动
+  function updateEditorDirty() {
+    const dirty = isEditorDirty();
+    const meta = $("#editorMeta");
+    meta.classList.toggle("dirty", dirty);
+    meta.textContent = dirty ? "● 有未保存的修改" : editorBaseMeta;
+    $("#btnEditorSave").disabled = !dirty;
+  }
+
+  function closeEditor() {
+    if (isEditorDirty() && !confirm("当前章节有未保存的修改，关闭后将丢失。确定关闭？")) return;
+    $("#chapterEditor").classList.add("hidden");
+  }
+
   async function openChapterEditor(no) {
+    // 切换章节前若有未保存修改 → 确认（避免静默丢失）
+    if (isEditorDirty() &&
+        !confirm("第" + editorNo + "章有未保存的修改，切换到第" + no + "章后将丢失。确定切换？")) {
+      return;
+    }
     try {
       const r = await fetch("/api/chapter/" + encodeURIComponent(pid) + "?no=" + no);
       const j = await r.json();
@@ -629,9 +664,10 @@
       editorTitle = j.title || "";
       editorOriginal = j.content;
       $("#editorTitle").textContent = "第" + no + "章 " + editorTitle;
-      $("#editorMeta").textContent =
+      editorBaseMeta =
         (j.skill ? "🧩 技能生成" : "内置引擎") + (j.edited ? " · 已人工编辑" : " · 未编辑");
       $("#editorContent").value = j.content;
+      updateEditorDirty();
       $("#chapterEditor").classList.remove("hidden");
       $("#chapterEditor").scrollIntoView({ behavior: "smooth", block: "nearest" });
     } catch (e) {
@@ -689,7 +725,8 @@
       const j = await r.json();
       if (!r.ok) throw new Error(j.error || "保存失败");
       editorOriginal = content;
-      $("#editorMeta").textContent = "已保存 " + new Date().toLocaleTimeString();
+      editorBaseMeta = "✓ 已保存 " + new Date().toLocaleTimeString();
+      updateEditorDirty();
       await refreshChapterListFromProject();
     } catch (e) {
       alert("保存失败：" + e.message);

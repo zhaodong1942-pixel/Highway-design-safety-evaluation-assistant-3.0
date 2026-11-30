@@ -18,12 +18,13 @@
     </div>
   </header>
 
-  <!-- 流程指示条 -->
+  <!-- 流程指示条（2026-11-30：对齐「生成→审核编辑→导出」闭环，补「审核编辑」一步） -->
   <nav class="steps">
-    <div class="step"><b>1</b><span class="step-title">填写信息</span><span class="step-sub">项目与咨询单位</span></div>
-    <div class="step"><b>2</b><span class="step-title">准备资料</span><span class="step-sub">说明与数据表</span></div>
-    <div class="step"><b>3</b><span class="step-title">生成章节</span><span class="step-sub">12 个章节 MD</span></div>
-    <div class="step"><b>4</b><span class="step-title">汇总报告</span><span class="step-sub">DOCX + MD 成果</span></div>
+    <div class="step"><b>1</b><div class="step-text"><span class="step-title">填写信息</span><span class="step-sub">项目与咨询单位</span></div></div>
+    <div class="step"><b>2</b><div class="step-text"><span class="step-title">准备资料</span><span class="step-sub">说明与数据表</span></div></div>
+    <div class="step"><b>3</b><div class="step-text"><span class="step-title">生成章节</span><span class="step-sub">12 个章节 MD</span></div></div>
+    <div class="step"><b>4</b><div class="step-text"><span class="step-title">审核编辑</span><span class="step-sub">在线修订 / 重生成</span></div></div>
+    <div class="step"><b>5</b><div class="step-text"><span class="step-title">汇总报告</span><span class="step-sub">DOCX + MD 成果</span></div></div>
   </nav>
 
   <main class="main">
@@ -210,16 +211,20 @@
       </div>
 
       <div id="resultArea" class="result-area hidden">
-        <h3 class="result-title">✅ 生成完成</h3>
+        <h3 class="result-title" id="resultTitle">✅ 生成完成</h3>
         <div class="result-downloads">
           <a class="btn-result primary" id="dlDocx" href="#">📘 下载 Word 报告（.docx）</a>
           <a class="btn-result" id="dlFullMd" href="#">📝 下载全文 Markdown</a>
         </div>
         <div class="v85-note" id="v85Note"></div>
-        <details class="chapters-detail">
-          <summary>各章节 md 源文件（点击展开下载）</summary>
+        <!-- 章节工作台（2026-11-30：从折叠的「下载列表」改为常显审核入口） -->
+        <div class="chapters-detail">
+          <div class="chapters-head">
+            <span class="chapters-title">章节列表</span>
+            <span class="chapters-hint">点击章名在线编辑（保存后导出即生效）；「重新生成」按内置引擎重生成该章</span>
+          </div>
           <ul id="chapterList" class="chapter-list"></ul>
-        </details>
+        </div>
       </div>
 
       <!-- P0-3 章节在线编辑：点击章节列表章名进入 -->

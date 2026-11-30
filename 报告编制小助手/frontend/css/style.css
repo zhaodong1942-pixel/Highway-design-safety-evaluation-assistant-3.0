@@ -66,7 +66,7 @@ body {
 /* ===== 流程指示条 ===== */
 .steps {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(5, 1fr);
   gap: 12px;
   max-width: 1100px;
   margin: -60px auto 28px;
@@ -78,8 +78,8 @@ body {
   background: var(--card);
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  padding: 16px 18px;
-  display: flex; align-items: center; gap: 12px;
+  padding: 14px 12px;
+  display: flex; align-items: center; gap: 10px;
   box-shadow: var(--shadow);
 }
 .step b {
@@ -89,6 +89,8 @@ body {
   border-radius: 50%; font-size: 15px; font-weight: 700;
   flex-shrink: 0;
 }
+/* 5 列后卡片变窄：标题/副标题纵向成组，避免两行文字在窄卡内折行 */
+.step-text { min-width: 0; }
 .step-title { font-size: 14px; font-weight: 600; display: block; }
 .step-sub { font-size: 12px; color: var(--text-2); display: block; }
 
@@ -367,37 +369,55 @@ body {
   color: #1a6b48;
 }
 
+/* ===== 章节工作台（2026-11-30：常显审核入口，替代原折叠下载列表） ===== */
 .chapters-detail {
-  margin-top: 14px;
+  margin-top: 16px;
   border-top: 1px dashed var(--border-2);
   padding-top: 12px;
 }
-.chapters-detail summary {
-  font-size: 13px; color: var(--text-2);
-  cursor: pointer; user-select: none;
-  padding: 6px 0;
+.chapters-head {
+  display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap;
 }
-.chapters-detail summary:hover { color: var(--primary); }
+.chapters-title { font-size: 14px; font-weight: 700; color: var(--text); }
+.chapters-hint { font-size: 12px; color: var(--text-2); }
 .chapter-list {
   list-style: none;
-  margin-top: 8px;
+  margin-top: 10px;
   display: grid; grid-template-columns: repeat(2, 1fr);
-  gap: 6px;
+  gap: 8px;
 }
 .chapter-list li {
   background: #fafbfc;
   border: 1px solid var(--border);
   border-radius: 6px;
-  padding: 6px 10px;
+  padding: 8px 10px;
   font-size: 12.5px;
-  display: flex; flex-direction: column; gap: 4px;
+  display: flex; flex-direction: column; gap: 6px;
 }
 .chapter-list .ch-line {
   display: flex; justify-content: space-between; align-items: center; gap: 8px;
 }
+.chapter-list .ch-name {
+  display: flex; align-items: center; gap: 6px; min-width: 0;
+}
 .chapter-list .ch-ops {
   display: flex; align-items: center; gap: 6px;
+  flex-shrink: 0;
 }
+/* 章名 = 显式的「编辑」入口（链接样式，带 ✎ 标识） */
+.chapter-list .ch-edit-link {
+  background: none; border: none; padding: 0; margin: 0;
+  font: inherit; font-weight: 600; color: var(--primary);
+  cursor: pointer; text-align: left; white-space: nowrap;
+}
+.chapter-list .ch-edit-link:hover { text-decoration: underline; }
+/* 章节来源/状态徽标 */
+.chapter-list .ch-badge {
+  font-size: 10.5px; line-height: 1; padding: 3px 6px; border-radius: 10px;
+  white-space: nowrap; flex-shrink: 0;
+}
+.chapter-list .ch-badge.edited { background: #fff4e0; color: #a8640a; border: 1px solid #f0cf95; }
+.chapter-list .ch-badge.builtin { background: #f0f1f3; color: var(--text-2); border: 1px solid var(--border); }
 .chapter-list .regen-chapter {
   font-size: 11.5px; color: var(--text-2);
   border: 1px solid var(--border); background: #fff;
@@ -421,8 +441,6 @@ body {
 }
 
 /* ===== P0-3 章节在线编辑 ===== */
-.chapter-list .ch-edit-link { cursor: pointer; }
-.chapter-list .ch-edit-link:hover { color: var(--primary); text-decoration: underline; }
 .chapter-editor {
   margin-top: 14px;
   border: 1px solid var(--border-2);
@@ -436,9 +454,11 @@ body {
 }
 .editor-title { margin: 0; font-size: 15px; }
 .editor-meta { font-size: 12px; color: var(--text-3); }
+.editor-meta.dirty { color: #a8640a; font-weight: 600; }
+/* 西文走 Consolas 等宽，中文回退雅黑（避免回退到宋体显得像衬线） */
 .editor-content {
   width: 100%; min-height: 380px; margin-top: 10px;
-  font-family: Consolas, "Courier New", monospace;
+  font-family: Consolas, "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", monospace;
   font-size: 13px; line-height: 1.6;
   border: 1px solid var(--border); border-radius: 6px;
   padding: 10px 12px; resize: vertical; box-sizing: border-box;
@@ -448,6 +468,7 @@ body {
   margin-top: 10px; display: flex;
   justify-content: flex-end; gap: 8px;
 }
+.editor-actions .btn-primary:disabled { opacity: .5; cursor: not-allowed; }
 
 /* ===== Error ===== */
 .error-area {
