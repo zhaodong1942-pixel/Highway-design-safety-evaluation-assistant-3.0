@@ -4,6 +4,10 @@
 
   let pid = null;
   let busy = false;
+  // 技能失败章上报（P0-2）：从 /api/project/{pid} 或生成响应中刷新，
+  // 用于章节列表失败章红色高亮与原因展示
+  let skillsFailed = [];
+  let skillsFailedMsgs = {};
 
   const $ = (sel) => document.querySelector(sel);
   const $$ = (sel) => document.querySelectorAll(sel);
@@ -224,7 +228,8 @@
       if (!r.ok) throw new Error(j.error || "分章生成任务提交失败");
       if (j.status === "already_ready") {
         // 缓存命中：后端同步返回，直接展示（旧语义保留）
-        showMdResult(j.chapters || [], "分章已就绪（缓存命中）");
+        showMdResult(null, "分章已就绪（缓存命中）");
+        await refreshChapterListFromProject();
         mdTaskDone();
       } else {
         // 任务已在后台启动：开始真实进度轮询
@@ -260,14 +265,9 @@
       const ratio = Math.round((j.progress_ratio || 0) * 100);
       if (j.progress) setProgress(ratio, j.progress);
       if (j.status === "chapters_ready") {
-        // 终态：从 chapters_ready 重建章节列表并停止轮询
-        const ready = j.chapters_ready || {};
-        const chapters = Object.keys(ready).sort((a, b) => a - b).map((k) => ({
-          no: Number(k),
-          title: (ready[k] || {}).title || "",
-          file: String((ready[k] || {}).path || "").split(/[\\/]/).pop(),
-        }));
-        showMdResult(chapters, j.progress || "12 章分章生成完成");
+        // 终态：刷新章节列表（含技能失败高亮）并停止轮询
+        showMdResult(null, j.progress || "12 章分章生成完成");
+        await refreshChapterListFromProject();
         mdTaskDone();
       } else if (j.status === "error") {
         stopMdPolling();
@@ -289,11 +289,60 @@
     refreshGenButtons();
   }
 
+  // 从项目状态刷新章节列表（P0-2）：同步技能失败章上报与 chapters_ready
+  async function refreshChapterListFromProject() {
+    try {
+      const r = await fetch("/api/project/" + encodeURIComponent(pid));
+      if (!r.ok) return null;
+      const j = await r.json();
+      skillsFailed = j.skills_failed || [];
+      skillsFailedMsgs = j.skills_failed_msgs || {};
+      const ready = j.chapters_ready || {};
+      const chapters = Object.keys(ready).sort((a, b) => a - b).map((k) => ({
+        no: Number(k),
+        title: (ready[k] || {}).title || "",
+        file: String((ready[k] || {}).path || "").split(/[\\/]/).pop(),
+      }));
+      renderChapterList(chapters);
+      return j;
+    } catch (e) { return null; }
+  }
+
+  // 单章重生成（P0-2，内置引擎口径）：调用 POST /api/generate_chapter
+  async function regenerateChapter(no) {
+    if (busy) return;
+    busy = true;
+    setGenBusy(true);
+    const btn = document.querySelector('.regen-chapter[data-no="' + no + '"]');
+    const oldText = btn ? btn.textContent : "";
+    if (btn) btn.textContent = "⏳ 重生成中…";
+    $$(".regen-chapter").forEach((b) => { b.disabled = true; });
+    const fd = new FormData();
+    fd.append("pid", pid);
+    fd.append("no", no);
+    fd.append("form_json", JSON.stringify(collectForm()));
+    try {
+      const r = await fetch("/api/generate_chapter", { method: "POST", body: fd });
+      const j = await r.json();
+      if (!r.ok) throw new Error(j.error || "重新生成失败");
+      // 成功：刷新章节列表（其余章缓存不动；失败高亮/原因同步更新）
+      await refreshChapterListFromProject();
+    } catch (e) {
+      alert("第" + no + "章重新生成失败：" + e.message);
+    } finally {
+      busy = false;
+      setGenBusy(false);
+      $$(".regen-chapter").forEach((b) => { b.disabled = false; });
+      if (btn) btn.textContent = oldText;
+      refreshGenButtons();
+    }
+  }
+
   // 展示分章结果（缓存命中与轮询终态共用）
   function showMdResult(chapters, text) {
     setProgress(100, text || "12 章分章生成完成");
+    if (chapters) renderChapterList(chapters);
     // 阶段1 直接展示分章 md 下载列表（DOCX/全文需再点「一键生成」合并）
-    renderChapterList(chapters || []);
     const dlDocx = $("#dlDocx"), dlFull = $("#dlFullMd");
     dlDocx.href = "#";
     dlDocx.textContent = "📘 完整 DOCX 请点「一键生成安全性评价报告」";
@@ -350,6 +399,9 @@
       const ready = j.chapters_ready || {};
       const cnt = Object.values(ready).filter((v) => v && v.ok).length;
       const stale = !!j.chapters_stale;
+      // 同步技能失败上报（P0-2）
+      skillsFailed = j.skills_failed || [];
+      skillsFailedMsgs = j.skills_failed_msgs || {};
       const mdBtn = $("#btnGenMd");
       const dxBtn = $("#btnGenDocx");
       // 阶段1：未上传基础资料时禁用
@@ -384,10 +436,20 @@
     const enc = encodeURIComponent(pid);
     (chapters || []).forEach((c) => {
       const li = document.createElement("li");
+      // P0-2：技能失败章红色高亮并展示原因（skills_failed 有值时）
+      const failed = (skillsFailed || []).map(Number).includes(Number(c.no));
+      if (failed) li.classList.add("ch-fail");
+      const failMsg = failed ? (skillsFailedMsgs || {})[String(c.no)] || "技能执行失败" : "";
       li.innerHTML =
+        '<div class="ch-line">' +
         "<span>第" + c.no + "章 " + esc(c.title) + "</span>" +
+        '<span class="ch-ops">' +
+        '<button type="button" class="regen-chapter" data-no="' + c.no +
+        '" title="按内置引擎重新生成本章（分章技能单章调用为后续版本，暂不接入）">重新生成</button>' +
         '<a class="dl-chapter" href="/api/download/' + enc + '?kind=chapter&chapter=' +
-        encodeURIComponent(c.file) + '">下载</a>';
+        encodeURIComponent(c.file) + '">下载</a></span></div>' +
+        (failed ? '<p class="fail-reason">⚠ ' + esc(failMsg) + "</p>" : "");
+      li.querySelector(".regen-chapter").addEventListener("click", () => regenerateChapter(c.no));
       ul.appendChild(li);
     });
   }
@@ -397,6 +459,9 @@
     const enc = encodeURIComponent(pid);
     $("#dlDocx").href = "/api/download/" + enc + "?kind=docx";
     $("#dlFullMd").href = "/api/download/" + enc + "?kind=full_md";
+    // 同步技能失败上报（整本响应字段，口径不变）
+    skillsFailed = j.skills_failed || [];
+    skillsFailedMsgs = j.skills_failed_msgs || {};
     renderChapterList(j.chapters);
 
     const note = $("#v85Note");

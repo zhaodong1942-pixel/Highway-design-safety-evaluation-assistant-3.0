@@ -390,7 +390,29 @@ body {
   border-radius: 6px;
   padding: 6px 10px;
   font-size: 12.5px;
+  display: flex; flex-direction: column; gap: 4px;
+}
+.chapter-list .ch-line {
   display: flex; justify-content: space-between; align-items: center; gap: 8px;
+}
+.chapter-list .ch-ops {
+  display: flex; align-items: center; gap: 6px;
+}
+.chapter-list .regen-chapter {
+  font-size: 11.5px; color: var(--text-2);
+  border: 1px solid var(--border); background: #fff;
+  border-radius: 4px; padding: 2px 8px; cursor: pointer;
+}
+.chapter-list .regen-chapter:hover { color: var(--primary); border-color: var(--primary); }
+.chapter-list .regen-chapter:disabled { opacity: .5; cursor: not-allowed; }
+/* P0-2：技能失败章红色高亮 */
+.chapter-list li.ch-fail {
+  border-color: #e8b4a8;
+  background: #fdf0ed;
+}
+.chapter-list .fail-reason {
+  margin: 0; font-size: 11px; line-height: 1.5;
+  color: #a23a23; white-space: pre-wrap;
 }
 .chapter-list .dl-chapter {
   font-size: 11.5px; color: var(--primary);
