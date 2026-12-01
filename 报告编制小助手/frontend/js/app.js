@@ -19,7 +19,7 @@
   let wsChapters = [];          // 最近一次项目状态应用时的章节数组
   const contentCache = {};      // no -> 章节 md 内容（目录树节列表/纸面预览复用）
   const sectionCache = {};      // no -> [{id,text}] 节标题列表（H2/H3，首个标题为章题不计）
-  const expandedSet = new Set(); // 目录树中已展开的章号
+  const collapsedSet = new Set(); // 目录树中手动收起的章号（默认全部展开，对齐参考页）
   let paperNo = 0;              // 纸面当前打开的章号
   let paperEditMode = false;    // 纸面是否处于编辑态
 
@@ -591,7 +591,7 @@
       // 成功：失效本章缓存 → 重取节列表 → 刷新目录树（其余章缓存不动）
       delete contentCache[no];
       delete sectionCache[no];
-      if (expandedSet.has(Number(no))) await ensureSections(no);
+      await ensureSections(no); // 重取本章节列表（目录树重绘时使用）
       await refreshChapterListFromProject();
       // 若重生成的是纸面当前章：重新载入（dirty 时有切换确认，避免旧内容覆盖新成果）
       if (Number(paperNo) === Number(no)) await openChapterPaper(no);
@@ -703,21 +703,40 @@
     return contentCache[no];
   }
 
-  // 节列表：第一个标题行（H1/H2/H3）视为章标题不计；其余为节，锚点 id 与
-  // renderMd 的规则一致：sec-{no}-{序号}
+  // 节列表（2026-12-01 目录增强：章→节(###)→小节(####) 两级嵌套，默认展开）。
+  // 锚点规则与 renderMd 完全一致：第一个标题行视为章标题不计；
+  // 其余 H2~H4 依次编号 sec-{no}-{i}；H4 挂在最近一个节（H3）下作小节。
+  function parseSections(no, content) {
+    const secs = [];
+    let firstHeading = true;
+    let idx = 0;
+    String(content).replace(/\r\n?/g, "\n").split("\n").forEach((line) => {
+      const m = line.trim().match(/^(#{1,4})\s+(.*)$/);
+      if (!m) return;
+      if (firstHeading) { firstHeading = false; return; } // 章标题本身
+      const item = { id: "sec-" + no + "-" + idx, text: m[2].trim(), children: [] };
+      idx++;
+      if (m[1].length >= 4 && secs.length) secs[secs.length - 1].children.push(item);
+      else secs.push(item);
+    });
+    return secs;
+  }
+
   async function ensureSections(no) {
     if (sectionCache[no]) return sectionCache[no];
     const content = await getChapterContent(no);
-    const secs = [];
-    let firstHeading = true;
-    String(content).replace(/\r\n?/g, "\n").split("\n").forEach((line) => {
-      const m = line.trim().match(/^#{1,3}\s+(.*)$/);
-      if (!m) return;
-      if (firstHeading) { firstHeading = false; return; } // 章标题本身
-      secs.push({ id: "sec-" + no + "-" + secs.length, text: m[1].trim() });
-    });
-    sectionCache[no] = secs;
-    return secs;
+    sectionCache[no] = parseSections(no, content);
+    return sectionCache[no];
+  }
+
+  // 工作台首次渲染后预取全部 12 章的节列表（本地服务，开销可接受），
+  // 完成后重绘一次目录树，使二级/三级标题默认展开可见（对齐参考页）
+  let sectionsLoadStarted = false;
+  function loadAllSections() {
+    if (sectionsLoadStarted || !wsChapters.length) return;
+    sectionsLoadStarted = true;
+    Promise.all(wsChapters.map((c) => ensureSections(c.no).catch(() => {})))
+      .then(() => renderTocTree());
   }
 
   function renderTocTree() {
@@ -740,10 +759,14 @@
         badges += '<span class="ch-badge builtin" title="本章由内置引擎生成（未使用分章技能）">内置</span>';
       }
       const secs = sectionCache[c.no];
-      const open = expandedSet.has(c.no);
+      const open = !collapsedSet.has(c.no);
       const subHtml = open && secs && secs.length
-        ? secs.map((s) => '<li data-act="sec" data-anchor="' + s.id
-            + '" title="跳转到本节">' + esc(s.text) + "</li>").join("")
+        ? secs.map((s) =>
+            '<li data-act="sec" data-anchor="' + s.id + '" title="跳转到本节">' + esc(s.text) + "</li>" +
+            s.children.map((ch) =>
+              '<li class="sub2" data-act="sec" data-anchor="' + ch.id
+              + '" title="跳转到本小节">' + esc(ch.text) + "</li>").join("")
+          ).join("")
         : "";
       li.innerHTML =
         '<div class="toc-row" title="点击查看本章">' +
@@ -756,7 +779,7 @@
         encodeURIComponent(c.file) + '" title="下载本章 MD">⤓</a></span></div>' +
         (failed ? '<p class="toc-fail-reason">⚠ ' + esc(failMsg) + "</p>" : "") +
         '<ul class="toc-sub' + (open && secs && secs.length ? " open" : "") + '">' + subHtml + "</ul>";
-      // 行点击：箭头=展开/收起（懒加载节列表），↻=重生成，其余=打开本章
+      // 行点击：箭头=收起/展开，↻=重生成，其余=打开本章
       li.querySelector(".toc-row").addEventListener("click", (e) => {
         const act = e.target.closest("[data-act]");
         const actName = act ? act.dataset.act : "open";
@@ -767,19 +790,21 @@
         }
         if (actName === "toggle") {
           e.stopPropagation();
-          if (expandedSet.has(c.no)) expandedSet.delete(c.no);
-          else expandedSet.add(c.no);
-          ensureSections(c.no).then(() => renderTocTree()).catch(() => renderTocTree());
+          if (collapsedSet.has(c.no)) collapsedSet.delete(c.no);
+          else collapsedSet.add(c.no);
+          renderTocTree();
           return;
         }
         openChapterPaper(c.no);
       });
-      // 节级条目 → 打开本章并跳转锚点（Q4 定案：预览支持节级跳转，不做节级编辑）
+      // 节/小节条目 → 打开本章并跳转锚点（预览态锚点定位，不做节级编辑）
       li.querySelectorAll('.toc-sub li[data-act="sec"]').forEach((el) => {
         el.addEventListener("click", () => openChapterPaper(c.no, el.dataset.anchor));
       });
       ul.appendChild(li);
     });
+    // 首次渲染后预取全部章的节列表，完成后重绘（二级标题默认展开可见）
+    loadAllSections();
   }
 
   // ---- 完整报告合成后的状态提示（v85 / 技能调用情况，显示于纸面上方） ----
@@ -970,16 +995,18 @@
       let m;
       if ((m = t.match(/^(#{1,6})\s+(.*)$/))) {
         flushPara(); flushList();
-        const lvl = Math.min(m[1].length, 4);
+        const lvl = m[1].length;
         if (firstHeading) {
-          // 章标题行：深色，无锚点（纸面顶部另有 H1 章名，可隐藏重复）
+          // 章标题行不重复渲染（纸面顶部已有 H1 章名）
           firstHeading = false;
-          html += '<p class="empty-hint" style="display:none"></p>';
-        } else {
+        } else if (lvl <= 4) {
+          // 锚点编号规则与 parseSections 一致：其余 H2~H4 依次编号
           const id = ' id="sec-' + no + "-" + secIdx + '"';
           secIdx++;
           if (lvl <= 2) html += "<h2" + id + ' class="sec">' + escInline(m[2].trim()) + "</h2>";
           else html += "<h" + lvl + id + ">" + escInline(m[2].trim()) + "</h" + lvl + ">";
+        } else {
+          html += "<h" + lvl + ">" + escInline(m[2].trim()) + "</h" + lvl + ">";
         }
         continue;
       }

@@ -487,6 +487,12 @@ body {
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .toc-sub li:hover { color: var(--primary); background: #f2f6fb; }
+/* 小节（三级标题，#### 级）再缩进一档，字色更浅，对齐参考页 1.1.1 层级 */
+.toc-sub li.sub2 {
+  margin-left: 16px;
+  font-size: 12px;
+  color: var(--text-3);
+}
 
 /* 章节状态徽标（沿用原章节列表口径） */
 .ch-badge {
