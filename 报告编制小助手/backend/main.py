@@ -528,7 +528,7 @@ def generate_chapter(pid: str = Form(..., pattern=_PID_PATTERN), no: int = Form(
             md = gen(data, form)
         path = os.path.join(md_dir, ch["file"])
         with open(path, "w", encoding="utf-8") as f:
-            f.write(md)
+            f.write(chapters.number_headings(no, md))
         # 仅更新 chapters_ready 中该章条目，其余章缓存不动（不改 chapters_version，
         # 不影响 stale 判定）
         ready[str(no)] = {

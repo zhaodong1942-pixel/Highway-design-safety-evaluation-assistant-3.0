@@ -703,21 +703,39 @@
     return contentCache[no];
   }
 
+  // 展示层编号：md 章内标题本身无编号（md 是导出真相源，不可改），
+  // 目录与预览按位置计算「章号.节序(.小节序)」；已带编号（阿拉伯数字或
+  // 中文序号「（一）」）的标题不重复加前缀。
+  function alreadyNumbered(text) {
+    return /^(\d+(\.\d+)*\b|（[一二三四五六七八九十]+）|[一二三四五六七八九十]+、)/.test(text.trim());
+  }
+
   // 节列表（2026-12-01 目录增强：章→节(###)→小节(####) 两级嵌套，默认展开）。
   // 锚点规则与 renderMd 完全一致：第一个标题行视为章标题不计；
   // 其余 H2~H4 依次编号 sec-{no}-{i}；H4 挂在最近一个节（H3）下作小节。
+  // num/disp 为展示用编号与带编号标题（仅前端展示，不写回 md）。
   function parseSections(no, content) {
     const secs = [];
     let firstHeading = true;
-    let idx = 0;
+    let idx = 0, top = 0, sub = 0;
     String(content).replace(/\r\n?/g, "\n").split("\n").forEach((line) => {
       const m = line.trim().match(/^(#{1,4})\s+(.*)$/);
       if (!m) return;
+      const text = m[2].trim();
       if (firstHeading) { firstHeading = false; return; } // 章标题本身
-      const item = { id: "sec-" + no + "-" + idx, text: m[2].trim(), children: [] };
+      const item = { id: "sec-" + no + "-" + idx, text: text, children: [] };
       idx++;
-      if (m[1].length >= 4 && secs.length) secs[secs.length - 1].children.push(item);
-      else secs.push(item);
+      if (m[1].length >= 4 && secs.length) {
+        sub++;
+        item.num = secs[top - 1] ? secs[top - 1].num + "." + sub : no + "." + sub;
+        item.disp = alreadyNumbered(text) ? text : item.num + " " + text;
+        secs[top - 1].children.push(item);
+      } else {
+        top++; sub = 0;
+        item.num = no + "." + top;
+        item.disp = alreadyNumbered(text) ? text : item.num + " " + text;
+        secs.push(item);
+      }
     });
     return secs;
   }
@@ -961,6 +979,7 @@
     let rows = [];            // 表格行缓冲
     let firstHeading = true;  // 第一个标题行 = 章标题（深色，无锚点）
     let secIdx = 0;           // 节序号（锚点 id 与 ensureSections 一致）
+    let secTop = 0, secSub = 0; // 展示编号计数：节序 / 当前节下小节序
 
     const flushPara = () => {
       if (para.length) {
@@ -1003,8 +1022,14 @@
           // 锚点编号规则与 parseSections 一致：其余 H2~H4 依次编号
           const id = ' id="sec-' + no + "-" + secIdx + '"';
           secIdx++;
-          if (lvl <= 2) html += "<h2" + id + ' class="sec">' + escInline(m[2].trim()) + "</h2>";
-          else html += "<h" + lvl + id + ">" + escInline(m[2].trim()) + "</h" + lvl + ">";
+          // 展示编号与 parseSections 同规则：节=章号.节序，小节=章号.节序.小节序
+          let disp = m[2].trim();
+          if (lvl <= 3) { secTop++; secSub = 0; }
+          else { secSub++; }
+          const num = lvl <= 3 ? no + "." + secTop : no + "." + secTop + "." + secSub;
+          if (!alreadyNumbered(disp)) disp = num + " " + disp;
+          if (lvl <= 2) html += "<h2" + id + ' class="sec">' + escInline(disp) + "</h2>";
+          else html += "<h" + lvl + id + ">" + escInline(disp) + "</h" + lvl + ">";
         } else {
           html += "<h" + lvl + ">" + escInline(m[2].trim()) + "</h" + lvl + ">";
         }

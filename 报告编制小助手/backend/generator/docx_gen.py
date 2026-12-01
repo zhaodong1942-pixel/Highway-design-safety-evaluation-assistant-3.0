@@ -1116,6 +1116,13 @@ def _parse_md_sections(md_files):
                     _dup[key] = _dup.get(key, 1) + 1
                     key = "%s__%d" % (cur_title, _dup[key])
                 sections[key] = "\n".join(clean).strip()
+                # 2026-12-01 md 标题编号兼容：分章 md 的节标题现带「N.N(.N).」编号前缀，
+                # 而 _FILL_MAP/_FILL_MAP_PARA 的键仍是裸标题文本（如「（一）线形条件」）。
+                # 为带编号标题补注册剥编号别名（同内容），裸标题匹配继续命中；
+                # 原样键优先，别名不覆盖已有键。
+                _bare = re.sub(r"^\d+(?:\.\d+)*\.?\s*", "", key).strip()
+                if _bare and _bare != key and _bare not in sections:
+                    sections[_bare] = sections[key]
         for ln in text.split("\n"):
             hm = re.match(r"^(#{3,6})\s+(.*)$", ln.strip())
             if hm:

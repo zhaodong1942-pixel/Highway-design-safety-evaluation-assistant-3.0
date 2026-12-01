@@ -1595,6 +1595,61 @@ GEN_MAP = {
 }
 
 
+# ============================================================
+# 标题编号（2026-12-01 对齐商耘AI 交付样式：节/小节带「N.N(.N).」编号）
+# ============================================================
+import re as _re
+
+# 已带编号的标题（阿拉伯编号 / 中文序号「（一）」「一、」）不再重复加前缀
+_NUM_HEAD_RE = _re.compile(r"^(\d+(\.\d+)*\b|（[一二三四五六七八九十]+）|[一二三四五六七八九十]+、)")
+_Hash_RE = _re.compile(r"^(#{2,6})\s+(.*)$")
+
+
+def number_headings(no, md):
+    """为章内节/小节标题写入位置编号（写入磁盘的交付 md）。
+
+    - 第一个标题行（H2 章标题）不动：填空法按 H2 定位章、前端保存校验依赖其形态
+    - H3 → 「N.i. 标题」；H4 → 「N.i.j. 标题」；H5/H6 → 四级编号（N.i.j.k.）
+    - 已带编号（阿拉伯数字 / 中文序号）的标题仍占位计数但不重复加前缀
+    - 一致性校验（MDSS）在 generate_all 中使用未编号原文（results["md_src"]），
+      编号只落盘与交付，不影响 golden 比对口径
+    """
+    out = []
+    first_heading = True
+    top = 0
+    sub = 0
+    subsub = 0
+    for line in str(md).replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        m = _Hash_RE.match(line.strip())
+        if not m:
+            out.append(line)
+            continue
+        hashes, text = m.group(1), m.group(2).strip()
+        if first_heading:
+            first_heading = False
+            out.append(line)
+            continue
+        if len(hashes) <= 3:
+            top += 1
+            sub = 0
+            subsub = 0
+            num = "%d.%d" % (no, top)
+        elif len(hashes) == 4:
+            sub += 1
+            subsub = 0
+            num = "%d.%d.%d" % (no, top, sub)
+        else:  # H5/H6：章内出现于 H4 之下（如第4章运行速度小节细分）
+            if sub == 0:
+                sub = 1  # 无 H4 直接挂 H5 的异常结构兜底
+            subsub += 1
+            num = "%d.%d.%d.%d" % (no, top, sub, subsub)
+        if _NUM_HEAD_RE.match(text):
+            out.append(line)
+        else:
+            out.append("%s %s. %s" % (hashes, num, text))
+    return "\n".join(out)
+
+
 def generate_all(project, data, form, v85_result, out_md_dir, progress=None,
                  files=None, skill_work_dir=None, skills_enabled=True):
     """逐章生成 md 文件，返回 [{no, title, file, md, skill}]
@@ -1640,11 +1695,13 @@ def generate_all(project, data, form, v85_result, out_md_dir, progress=None,
                 md = gen(data, form)
         else:
             md = "## %s %s\n\n（该章内容待补充）" % (ch["no"], ch["title"])
+        # 编号写盘（对齐商耘AI 交付样式）；一致性校验仍用未编号原文 md_src
+        md_out = number_headings(ch["no"], md)
         path = os.path.join(out_md_dir, ch["file"])
         with open(path, "w", encoding="utf-8") as f:
-            f.write(md)
+            f.write(md_out)
         results.append({"no": ch["no"], "title": ch["title"], "file": ch["file"],
-                        "md": md, "path": path, "skill": used_skill,
+                        "md": md_out, "md_src": md, "path": path, "skill": used_skill,
                         "error": (sr or {}).get("error") or ""})
     # ---- 一致性校验（MDSS；第1~3章合并校验，第4~12章按章校验；未配置 golden 自动跳过） ----
     try:
@@ -1670,7 +1727,7 @@ def generate_all(project, data, form, v85_result, out_md_dir, progress=None,
                 for no in (1, 2, 3):
                     r = next((x for x in results if x["no"] == no), None)
                     if r and r.get("md"):
-                        f.write(r["md"].rstrip() + "\n\n")
+                        f.write((r.get("md_src") or r["md"]).rstrip() + "\n\n")
             cons = check_ch1_3(merged, GOLDEN_CH1_3, CONSISTENCY_ALLOW)
             if cons.get("ok") is not None:
                 _attach(1, cons)
@@ -1687,7 +1744,7 @@ def generate_all(project, data, form, v85_result, out_md_dir, progress=None,
                 continue
             tmp = os.path.join(out_md_dir, "_ch%d_tmp.md" % no)
             with open(tmp, "w", encoding="utf-8") as f:
-                f.write(r["md"])
+                f.write(r.get("md_src") or r["md"])
             cons = check_ch1_3(tmp, golden, CONSISTENCY_ALLOW, ignore_structure=True)
             if cons.get("ok") is not None:
                 _attach(no, cons)
