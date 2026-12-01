@@ -1,15 +1,20 @@
 /* 公路项目安全性评价报告编制小助手 - 浅色主题 */
+/* 2026-12-01 UI 对齐商耘AI 编辑页：U4 配色切蓝、U1 顶栏/文档标题条、
+   U2 目录树面板、U3 纸面文档预览（正文首行缩进 2em / 行高 1.9 / 标题蓝紫）、
+   U6 两栏布局 900px 以下目录收为抽屉 */
 :root {
-  --bg: #f0f3f5;
+  --bg: #f3f5f8;
   --card: #ffffff;
-  --border: #e3e7eb;
-  --border-2: #d4dadf;
-  --text: #1f2933;
-  --text-2: #6b7280;
-  --text-3: #9aa3ab;
-  --primary: #1a5e7a;       /* 深青蓝 - 主操作色 */
-  --primary-2: #134960;
-  --accent: #2a8aa6;
+  --border: #e4e8ee;
+  --border-2: #d3dae2;
+  --text: #1f2733;
+  --text-2: #6b7480;
+  --text-3: #9aa3ad;
+  --primary: #2f6bff;       /* 商耘AI 蓝 - 主操作色（Q1 定案：整体切蓝） */
+  --primary-2: #1d53e6;
+  --accent: #2f6bff;
+  --heading-blue: #5b6bff;  /* 纸面文档节级标题蓝紫 */
+  --doc-text: #2b3038;      /* 纸面正文色 */
   --warn-bg: #fff7e6;
   --warn-border: #f1d790;
   --warn-text: #8a5a00;
@@ -36,43 +41,84 @@ body {
 
 .hidden { display: none !important; }
 
-/* ===== Banner ===== */
-.banner {
-  background: linear-gradient(135deg, #0f3a4f 0%, #1a5e7a 55%, #2a8aa6 100%);
-  color: #fff;
-  padding: 36px 28px 110px;       /* 底部留白让流程条叠上 */
-  position: relative;
+/* ===== U1 顶栏（替代原 hero banner） ===== */
+.topbar {
+  background: var(--card);
+  border-bottom: 1px solid var(--border);
+  position: sticky; top: 0; z-index: 50;
 }
-.banner-inner { max-width: 1100px; margin: 0 auto; }
-.en-title {
-  font-size: 12px; letter-spacing: 4px; opacity: .65;
-  font-weight: 600; margin-bottom: 10px;
+.topbar-inner {
+  max-width: 1280px; margin: 0 auto;
+  height: 48px; padding: 0 20px;
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
 }
-.zh-title { font-size: 30px; font-weight: 700; letter-spacing: 1px; }
-.banner-desc {
-  font-size: 14px; opacity: .85; margin-top: 12px;
-  max-width: 720px; line-height: 1.75;
+.brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.brand-name { font-size: 16px; font-weight: 800; color: var(--primary); letter-spacing: .5px; white-space: nowrap; }
+.brand-tag {
+  font-size: 11px; color: var(--text-2);
+  border: 1px solid var(--border-2); border-radius: 10px;
+  padding: 1px 8px; white-space: nowrap;
 }
-.banner-tag {
-  display: inline-block;
-  margin-top: 20px;
+.topbar-right { display: flex; align-items: center; gap: 10px; }
+
+/* ===== U1 文档标题条（工作台态） ===== */
+.doc-bar {
+  background: var(--card);
+  border-bottom: 1px solid var(--border);
+  position: sticky; top: 48px; z-index: 49;
+}
+.doc-bar-inner {
+  max-width: 1280px; margin: 0 auto;
+  padding: 10px 20px;
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 12px; flex-wrap: wrap;
+}
+.doc-left { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.doc-icon { font-size: 15px; }
+.doc-name {
+  font-size: 15px; font-weight: 700; color: var(--text);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  max-width: 340px;
+}
+.doc-meta { font-size: 12.5px; color: var(--text-2); white-space: nowrap; }
+.doc-meta b { color: var(--text); font-weight: 700; }
+.doc-savestate { font-size: 12px; color: var(--text-2); white-space: nowrap; }
+.doc-savestate.dirty { color: #a8640a; font-weight: 600; }
+.doc-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.toc-toggle { display: none; }   /* 仅移动端显示（抽屉开关） */
+
+/* ===== 通用小按钮（顶栏/标题条） ===== */
+.btn-ghost {
+  display: inline-flex; align-items: center;
   padding: 6px 14px;
-  background: rgba(255, 255, 255, .12);
-  border: 1px solid rgba(255, 255, 255, .25);
-  border-radius: 20px;
-  font-size: 12.5px; backdrop-filter: blur(4px);
+  background: var(--card);
+  border: 1px solid var(--border-2);
+  border-radius: 7px;
+  color: var(--text);
+  font-size: 13px; font-weight: 600;
+  cursor: pointer; text-decoration: none;
+  white-space: nowrap;
+  transition: border-color .15s, color .15s;
+}
+.btn-ghost:hover { border-color: var(--primary); color: var(--primary); }
+
+/* ===== 生成进度 / 错误（两态共用通知条） ===== */
+.notice-strip { max-width: 1280px; margin: 0 auto; padding: 12px 20px 0; }
+.notice-strip .progress-area {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 14px 18px;
 }
 
-/* ===== 流程指示条 ===== */
+/* ===== 流程指示条（生成前态） ===== */
 .steps {
   display: grid;
   grid-template-columns: repeat(5, 1fr);
   gap: 12px;
   max-width: 1100px;
-  margin: -60px auto 28px;
+  margin: 22px auto 20px;
   padding: 0 28px;
-  position: relative;
-  z-index: 5;
 }
 .step {
   background: var(--card);
@@ -94,7 +140,7 @@ body {
 .step-title { font-size: 14px; font-weight: 600; display: block; }
 .step-sub { font-size: 12px; color: var(--text-2); display: block; }
 
-/* ===== Main ===== */
+/* ===== Main（生成前态） ===== */
 .main {
   max-width: 1100px; margin: 0 auto;
   padding: 0 28px 40px;
@@ -180,6 +226,7 @@ body {
   background: var(--primary);
   color: #fff;
 }
+.btn-primary:disabled { opacity: .5; cursor: not-allowed; }
 
 /* ===== Upload cards ===== */
 .upload-row {
@@ -258,7 +305,7 @@ body {
   color: var(--warn-text);
 }
 
-/* ===== Gen cards (大按钮) ===== */
+/* ===== Gen cards (大按钮；Q5 定案：生成前态保留橙色作阶段区分) ===== */
 .gen-row {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -290,8 +337,8 @@ body {
 .btn-gen .btn-label { font-size: 15px; font-weight: 700; }
 .btn-gen .btn-sub { font-size: 12px; opacity: .85; font-weight: 400; }
 .btn-gen.md {
-  background: linear-gradient(135deg, #1a5e7a 0%, #2a8aa6 100%);
-  box-shadow: 0 3px 10px rgba(26, 94, 122, .25);
+  background: linear-gradient(135deg, var(--primary) 0%, #4f83ff 100%);
+  box-shadow: 0 3px 10px rgba(47, 107, 255, .25);
 }
 .btn-gen.docx {
   background: linear-gradient(135deg, #d96b3b 0%, #c25826 100%);
@@ -317,7 +364,7 @@ body {
 }
 
 /* ===== Progress ===== */
-.progress-area { margin-top: 16px; }
+.progress-area { margin-top: 0; }
 .progress-bar {
   height: 8px;
   background: var(--bg);
@@ -331,133 +378,175 @@ body {
 }
 .progress-text { font-size: 13px; color: var(--text-2); margin-top: 8px; }
 
-/* ===== Result ===== */
-.result-area { margin-top: 18px; padding-top: 14px; border-top: 1px dashed var(--border-2); }
-.result-title { font-size: 15px; font-weight: 700; color: var(--text); margin-bottom: 12px; }
-.result-downloads { display: flex; gap: 12px; flex-wrap: wrap; }
-.btn-result {
-  display: inline-flex; align-items: center; gap: 8px;
-  padding: 10px 20px;
-  background: #fff;
-  border: 1px solid var(--border-2);
-  border-radius: 7px;
-  color: var(--text);
-  text-decoration: none;
-  font-size: 13.5px; font-weight: 600;
-  transition: border-color .15s, background .15s;
+/* ===== U2 工作台布局：目录树 + 纸面 ===== */
+.workspace {
+  max-width: 1280px; margin: 0 auto;
+  padding: 16px 20px 48px;
+  display: flex; gap: 18px; align-items: flex-start;
 }
-.btn-result:hover { border-color: var(--primary); background: #fafbfc; }
-.btn-result.primary {
-  background: var(--primary); color: #fff; border-color: var(--primary);
-}
-.btn-result.primary:hover { background: var(--primary-2); }
-
-.v85-note {
-  margin-top: 12px;
-  padding: 9px 13px;
-  border-radius: 6px;
-  font-size: 12.5px; line-height: 1.7;
-}
-.v85-note.warn {
-  background: var(--warn-bg);
-  border: 1px solid var(--warn-border);
-  color: var(--warn-text);
-}
-.v85-note.ok {
-  background: #e7f5ee;
-  border: 1px solid #b9dec9;
-  color: #1a6b48;
-}
-
-/* ===== 章节工作台（2026-11-30：常显审核入口，替代原折叠下载列表） ===== */
-.chapters-detail {
-  margin-top: 16px;
-  border-top: 1px dashed var(--border-2);
-  padding-top: 12px;
-}
-.chapters-head {
-  display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap;
-}
-.chapters-title { font-size: 14px; font-weight: 700; color: var(--text); }
-.chapters-hint { font-size: 12px; color: var(--text-2); }
-.chapter-list {
-  list-style: none;
-  margin-top: 10px;
-  display: grid; grid-template-columns: repeat(2, 1fr);
-  gap: 8px;
-}
-.chapter-list li {
-  background: #fafbfc;
+.toc-panel {
+  width: 280px; flex-shrink: 0;
+  background: var(--card);
   border: 1px solid var(--border);
-  border-radius: 6px;
-  padding: 8px 10px;
-  font-size: 12.5px;
-  display: flex; flex-direction: column; gap: 6px;
+  border-radius: var(--radius);
+  padding: 14px;
+  position: sticky; top: 118px;
+  max-height: calc(100vh - 140px);
+  overflow: auto;
 }
-.chapter-list .ch-line {
-  display: flex; justify-content: space-between; align-items: center; gap: 8px;
+.toc-progress-line {
+  display: flex; justify-content: space-between; align-items: baseline;
+  font-size: 12.5px; color: var(--text-2);
+  margin-bottom: 6px;
 }
-.chapter-list .ch-name {
-  display: flex; align-items: center; gap: 6px; min-width: 0;
+.toc-progress-line b { color: var(--primary); font-size: 13px; }
+.toc-bar { height: 6px; background: var(--bg); border-radius: 3px; overflow: hidden; }
+.toc-fill {
+  height: 100%; width: 0;
+  background: linear-gradient(90deg, var(--primary), var(--green));
+  border-radius: 3px;
+  transition: width .3s ease;
 }
-.chapter-list .ch-ops {
+.toc-head { margin: 14px 0 6px; font-size: 13px; font-weight: 700; color: var(--text); }
+.toc-tree { list-style: none; }
+.toc-tree > li { margin-bottom: 2px; }
+.toc-row {
   display: flex; align-items: center; gap: 6px;
-  flex-shrink: 0;
+  padding: 6px 8px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  cursor: pointer;
+  font-size: 13px; color: var(--text);
 }
-/* 章名 = 显式的「编辑」入口（链接样式，带 ✎ 标识） */
-.chapter-list .ch-edit-link {
-  background: none; border: none; padding: 0; margin: 0;
-  font: inherit; font-weight: 600; color: var(--primary);
-  cursor: pointer; text-align: left; white-space: nowrap;
+.toc-row:hover { background: #f2f6fb; }
+.toc-ch.sel .toc-row { background: #eef3ff; border-color: var(--primary); }
+.toc-arrow {
+  width: 16px; text-align: center; flex-shrink: 0;
+  color: var(--text-3); font-size: 11px;
+  cursor: pointer;
 }
-.chapter-list .ch-edit-link:hover { text-decoration: underline; }
-/* 章节来源/状态徽标 */
-.chapter-list .ch-badge {
+.toc-arrow:hover { color: var(--primary); }
+.toc-title {
+  flex: 1; min-width: 0;
+  font-weight: 600;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.toc-ops { display: none; gap: 4px; flex-shrink: 0; }
+.toc-row:hover .toc-ops { display: inline-flex; }
+.toc-btn {
+  font-size: 11px; line-height: 1;
+  color: var(--text-2);
+  background: #fff;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 2px 5px;
+  cursor: pointer; text-decoration: none;
+}
+.toc-btn:hover { color: var(--primary); border-color: var(--primary); }
+.toc-ch.fail .toc-row { background: #fdf0ed; }
+.toc-ch.fail .toc-title { color: #a23a23; }
+.toc-fail-reason {
+  font-size: 11px; line-height: 1.5;
+  color: #a23a23; white-space: pre-wrap;
+  margin: 2px 8px 4px 30px;
+}
+.toc-sub { list-style: none; margin: 2px 0 4px 24px; display: none; }
+.toc-sub.open { display: block; }
+.toc-sub li {
+  font-size: 12.5px; color: var(--text-2);
+  padding: 4px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.toc-sub li:hover { color: var(--primary); background: #f2f6fb; }
+
+/* 章节状态徽标（沿用原章节列表口径） */
+.ch-badge {
   font-size: 10.5px; line-height: 1; padding: 3px 6px; border-radius: 10px;
   white-space: nowrap; flex-shrink: 0;
 }
-.chapter-list .ch-badge.edited { background: #fff4e0; color: #a8640a; border: 1px solid #f0cf95; }
-.chapter-list .ch-badge.builtin { background: #f0f1f3; color: var(--text-2); border: 1px solid var(--border); }
-.chapter-list .regen-chapter {
-  font-size: 11.5px; color: var(--text-2);
-  border: 1px solid var(--border); background: #fff;
-  border-radius: 4px; padding: 2px 8px; cursor: pointer;
-}
-.chapter-list .regen-chapter:hover { color: var(--primary); border-color: var(--primary); }
-.chapter-list .regen-chapter:disabled { opacity: .5; cursor: not-allowed; }
-/* P0-2：技能失败章红色高亮 */
-.chapter-list li.ch-fail {
-  border-color: #e8b4a8;
-  background: #fdf0ed;
-}
-.chapter-list .fail-reason {
-  margin: 0; font-size: 11px; line-height: 1.5;
-  color: #a23a23; white-space: pre-wrap;
-}
-.chapter-list .dl-chapter {
-  font-size: 11.5px; color: var(--primary);
-  text-decoration: none; padding: 2px 8px;
-  background: #eef4f8; border-radius: 4px;
-}
+.ch-badge.edited { background: #fff4e0; color: #a8640a; border: 1px solid #f0cf95; }
+.ch-badge.builtin { background: #f0f1f3; color: var(--text-2); border: 1px solid var(--border); }
 
-/* ===== P0-3 章节在线编辑 ===== */
-.chapter-editor {
-  margin-top: 14px;
-  border: 1px solid var(--border-2);
-  border-radius: 8px;
-  padding: 12px 14px;
+/* ===== U3 纸面文档区 ===== */
+.paper-wrap { flex: 1; min-width: 0; }
+.paper {
   background: #fff;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  box-shadow: 0 1px 4px rgba(20, 40, 60, .06);
+  max-width: 860px;
+  margin: 0 auto;
+  padding: 44px 56px 56px;
+  min-height: 640px;
 }
-.editor-head {
-  display: flex; justify-content: space-between;
-  align-items: baseline; gap: 8px;
+.paper-head {
+  display: flex; align-items: baseline; justify-content: space-between;
+  gap: 12px; flex-wrap: wrap;
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 14px;
 }
-.editor-title { margin: 0; font-size: 15px; }
+.paper-title { font-size: 20px; font-weight: 700; color: var(--text); }
+.paper-head-ops { display: inline-flex; align-items: center; gap: 12px; }
+.icon-btn {
+  background: none; border: none;
+  cursor: pointer;
+  font-size: 15px; color: var(--text-3);
+  padding: 2px 4px;
+}
+.icon-btn:hover { color: var(--primary); }
+.icon-btn.active { color: var(--primary); }
+.regen-link { font-size: 12.5px; color: var(--primary); text-decoration: none; }
+.regen-link:hover { text-decoration: underline; }
+.editor-meta-line { min-height: 20px; margin-top: 8px; }
 .editor-meta { font-size: 12px; color: var(--text-3); }
 .editor-meta.dirty { color: #a8640a; font-weight: 600; }
+
+/* 纸面文档排版（U3 对齐截图：节标题蓝紫、正文首行缩进 2em、行高 1.9） */
+.doc-preview { margin-top: 14px; }
+/* 节锚点跳转定位时扣除 sticky 顶栏+标题条高度 */
+.doc-preview h2, .doc-preview h3, .doc-preview h4 { scroll-margin-top: 130px; }
+.doc-preview h2 {
+  font-size: 17px; font-weight: 700;
+  color: var(--text);            /* 章标题本身深色 */
+  margin: 18px 0 10px;
+}
+.doc-preview h2.sec, .doc-preview h3, .doc-preview h4 { color: var(--heading-blue); }
+.doc-preview h3 { font-size: 15px; font-weight: 700; margin: 16px 0 8px; }
+.doc-preview h4 { font-size: 14px; font-weight: 700; margin: 14px 0 6px; }
+.doc-preview p {
+  font-size: 14.5px; line-height: 1.9;
+  color: var(--doc-text);
+  text-indent: 2em;
+  margin: 8px 0;
+  text-align: justify;
+}
+.doc-preview p.empty-hint { color: var(--text-3); font-size: 14px; text-indent: 0; }
+.doc-preview ul, .doc-preview ol {
+  margin: 8px 0 8px 2em;
+  font-size: 14px; line-height: 1.8;
+  color: var(--doc-text);
+}
+.doc-preview table {
+  width: 100%; border-collapse: collapse;
+  margin: 12px 0;
+  font-size: 12.5px;
+}
+.doc-preview th, .doc-preview td {
+  border: 1px solid var(--border-2);
+  padding: 6px 8px;
+  text-align: center;
+  line-height: 1.5;
+}
+.doc-preview th { background: #f5f7fa; font-weight: 700; }
+.doc-preview hr { border: none; border-top: 1px dashed var(--border-2); margin: 16px 0; }
+
+/* ===== 章节编辑（textarea，纸面编辑态） ===== */
+.paper-edit { margin-top: 14px; }
 /* 西文走 Consolas 等宽，中文回退雅黑（避免回退到宋体显得像衬线） */
 .editor-content {
-  width: 100%; min-height: 380px; margin-top: 10px;
+  width: 100%; min-height: 480px;
   font-family: Consolas, "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", monospace;
   font-size: 13px; line-height: 1.6;
   border: 1px solid var(--border); border-radius: 6px;
@@ -470,9 +559,29 @@ body {
 }
 .editor-actions .btn-primary:disabled { opacity: .5; cursor: not-allowed; }
 
+/* ===== v85 / 技能提示（工作台纸面上方） ===== */
+.v85-note {
+  margin-bottom: 12px;
+  padding: 9px 13px;
+  border-radius: 6px;
+  font-size: 12.5px; line-height: 1.7;
+  max-width: 860px;
+  margin-left: auto; margin-right: auto;
+}
+.v85-note.warn {
+  background: var(--warn-bg);
+  border: 1px solid var(--warn-border);
+  color: var(--warn-text);
+}
+.v85-note.ok {
+  background: #e7f5ee;
+  border: 1px solid #b9dec9;
+  color: #1a6b48;
+}
+
 /* ===== Error ===== */
 .error-area {
-  margin-top: 16px;
+  margin-top: 12px;
   background: #fbe9e6;
   border: 1px solid #e8b4a8;
   color: #a23a23;
@@ -492,20 +601,30 @@ body {
   line-height: 1.8;
 }
 
-/* ===== Server status dot ===== */
+/* ===== Server status dot（并入顶栏，Q6 定案） ===== */
 .server-dot {
-  position: fixed; bottom: 14px; right: 14px;
   width: 10px; height: 10px;
   border-radius: 50%;
   background: var(--text-3);
-  cursor: pointer;
+  flex-shrink: 0;
 }
 .server-dot.ok { background: var(--green); }
 .server-dot.err { background: #d96b3b; }
 
-/* ===== Responsive ===== */
+/* ===== Responsive（U6） ===== */
 @media (max-width: 900px) {
   .steps { grid-template-columns: repeat(2, 1fr); }
-  .form-row, .upload-row, .gen-row, .chapter-list { grid-template-columns: 1fr; }
-  .zh-title { font-size: 24px; }
+  .form-row, .upload-row, .gen-row { grid-template-columns: 1fr; }
+  .brand-tag { display: none; }
+  .workspace { flex-direction: column; padding: 12px; gap: 12px; }
+  .toc-panel {
+    position: fixed; top: 0; left: 0; bottom: 0;
+    width: 280px; max-height: none;
+    border-radius: 0; z-index: 100;
+    display: none;
+  }
+  .toc-panel.open { display: block; box-shadow: 4px 0 16px rgba(0, 0, 0, .15); }
+  .toc-toggle { display: inline-flex; }
+  .paper { padding: 24px 18px; min-height: 480px; }
+  .doc-name { max-width: 180px; }
 }
