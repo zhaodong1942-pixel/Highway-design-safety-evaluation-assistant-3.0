@@ -177,44 +177,121 @@
     d.className = "server-dot" + (state ? " " + state : "");
   }
 
-  // ============ 上传 ============
+  // ============ 上传（2026-12-01 对齐商耘AI #/report：整卡点击+拖拽+进度+成败反馈） ============
+  // 单文件大小上限对齐参考站（300MB）；上传接口与 category 字段不变
+  const MAX_UPLOAD_BYTES = 300 * 1024 * 1024;
+
   function bindUploads() {
     $$(".upload-card").forEach((card) => {
       const cat = card.dataset.cat;
       const input = card.querySelector(".file-input");
-      const btn = card.querySelector(".btn-upload");
-      if (!input || !btn) return;
-      btn.addEventListener("click", () => input.click());
+      if (!input) return;
+      // 整卡点击唤起文件选择（上传中不响应）
+      card.addEventListener("click", () => {
+        if (card.classList.contains("uploading")) return;
+        input.click();
+      });
+      // 拖拽上传
+      ["dragenter", "dragover"].forEach((ev) =>
+        card.addEventListener(ev, (e) => {
+          e.preventDefault();
+          card.classList.add("dragover");
+        }));
+      ["dragleave", "drop"].forEach((ev) =>
+        card.addEventListener(ev, (e) => {
+          e.preventDefault();
+          card.classList.remove("dragover");
+        }));
+      card.addEventListener("drop", (e) => {
+        const files = e.dataTransfer && e.dataTransfer.files;
+        if (files && files.length && !card.classList.contains("uploading")) {
+          upload(cat, files, card);
+        }
+      });
       input.addEventListener("change", () => {
         if (input.files.length) upload(cat, input.files, card);
+        input.value = ""; // 允许再次选择同一文件（重试场景）
       });
     });
   }
 
-  async function upload(cat, files, card) {
+  // 卡片内状态机：idle / uploading(带百分比进度) / done / error(带重新上传)
+  function setUploadState(card, mode, opts = {}) {
+    const stateEl = card.querySelector(".upload-state");
+    const prog = card.querySelector(".upload-progress");
+    if (!stateEl || !prog) return;
+    const fill = prog.querySelector(".up-fill");
+    const pct = prog.querySelector(".up-pct");
+    card.classList.toggle("uploading", mode === "uploading");
+    if (mode === "uploading") {
+      prog.classList.remove("hidden");
+      stateEl.className = "upload-state";
+      stateEl.textContent = "";
+      fill.style.width = (opts.pct || 0) + "%";
+      pct.textContent = "上传中... " + Math.round(opts.pct || 0) + "%";
+      return;
+    }
+    prog.classList.add("hidden");
+    if (mode === "done") {
+      stateEl.className = "upload-state done";
+      stateEl.textContent = "✓ 已上传 " + opts.count + " 份";
+    } else if (mode === "error") {
+      stateEl.className = "upload-state error";
+      stateEl.textContent = "";
+      stateEl.appendChild(document.createTextNode(opts.message));
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "retry-btn";
+      btn.textContent = "重新上传";
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        card.querySelector(".file-input").click();
+      });
+      stateEl.appendChild(btn);
+    } else {
+      stateEl.className = "upload-state";
+      stateEl.textContent = "尚未选择文件";
+    }
+  }
+
+  function upload(cat, files, card) {
     if (!pid) return;
-    card.classList.add("uploading");
+    // 上传前单文件大小校验，超限直接拦截并给出明确文案
+    for (const f of files) {
+      if (f.size > MAX_UPLOAD_BYTES) {
+        setUploadState(card, "error", { message: "上传失败：「" + f.name + "」超过 300MB 大小限制" });
+        return;
+      }
+    }
+    setUploadState(card, "uploading", { pct: 0 });
     const fd = new FormData();
     fd.append("pid", pid);
     fd.append("category", API_CAT[cat] || "data");
     for (const f of files) fd.append("files", f);
-    try {
-      const r = await fetch("/api/upload", { method: "POST", body: fd });
-      if (!r.ok) {
-        const j = await r.json().catch(() => ({}));
-        throw new Error(j.error || "上传失败");
+    // XHR 以获得真实上传进度（fetch 不暴露上传进度）
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", "/api/upload");
+    xhr.upload.addEventListener("progress", (e) => {
+      if (e.lengthComputable) setUploadState(card, "uploading", { pct: (e.loaded / e.total) * 100 });
+    });
+    xhr.addEventListener("load", () => {
+      let j = {};
+      try { j = JSON.parse(xhr.responseText); } catch (e) { /* 非 JSON 响应按失败处理 */ }
+      if (xhr.status < 200 || xhr.status >= 300) {
+        setUploadState(card, "error", { message: "上传失败：" + (j.error || "HTTP " + xhr.status) });
+        return;
       }
-      const j = await r.json().catch(() => ({}));
       if (j.parse_error) {
         alert("⚠ 文件已保存，但数据解析失败：\n" + (j.parse_error.split("\n")[0] || "格式不支持")
           + "\n\n提示：系统仅支持 .docx / .xlsx 新版格式，.doc / .xls 请先用 Word / Excel 另存为转换后再上传。");
       }
+      setUploadState(card, "done", { count: files.length });
       refreshUploadSummary();
-    } catch (e) {
-      alert("上传失败：" + e.message);
-    } finally {
-      card.classList.remove("uploading");
-    }
+    });
+    xhr.addEventListener("error", () => {
+      setUploadState(card, "error", { message: "上传失败：网络错误，请检查服务是否运行" });
+    });
+    xhr.send(fd);
   }
 
   async function refreshUploadSummary() {

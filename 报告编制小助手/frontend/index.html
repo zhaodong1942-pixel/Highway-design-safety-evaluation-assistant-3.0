@@ -183,28 +183,42 @@
         </div>
       </section>
 
-      <!-- ========== ② 基础资料上传 ========== -->
+      <!-- ========== ② 基础资料上传（2026-12-01 对齐商耘AI #/report 上传区：拖拽大区+格式提示+进度/成败反馈） ========== -->
       <section class="card">
         <div class="card-head">
           <span class="card-num">2</span>
           <div>
             <h2 class="card-title">基础资料上传</h2>
-            <p class="card-sub">选择文件后将显示名称；系统只处理本次上传的文件。</p>
+            <p class="card-sub">支持拖拽或点击上传；上传后按分类汇总显示，系统只处理本次上传的文件。</p>
           </div>
         </div>
         <div class="upload-row">
-          <div class="upload-card" data-cat="doc">
-            <h3>设计说明</h3>
-            <p class="upload-desc">支持 DOC、DOCX，可一次选择多份。</p>
-            <button class="btn-upload" data-cat="doc">选择说明文件</button>
+          <div class="upload-card upload-drop" data-cat="doc">
+            <svg class="drop-icon" viewBox="0 0 48 48" aria-hidden="true">
+              <path d="M38 20.5c0-.17 0-.33 0-.5 0-7.18-5.82-13-13-13-5.06 0-9.43 2.9-11.58 7.13C6.5 14.7 1 20.4 1 27.36 1 34.86 7.08 41 14.58 41H36c6.08 0 11-4.92 11-11 0-5.21-3.6-9.57-8.45-10.76l-.55-.24z" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linejoin="round" opacity=".35"/>
+              <path d="M24 44V26m0 0l-7 7m7-7l7 7" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+            <p class="drop-line">将文件拖拽到此处，或 <button type="button" class="link-btn" data-cat="doc">点击上传</button></p>
+            <p class="drop-tip">支持扩展名：doc、docx · 可一次选择多份 · 单个文件不超过 300MB</p>
             <input type="file" class="file-input" data-cat="doc" accept=".doc,.docx" multiple hidden>
+            <div class="upload-progress hidden">
+              <div class="up-bar"><div class="up-fill"></div></div>
+              <span class="up-pct">上传中... 0%</span>
+            </div>
             <p class="upload-state" data-state="doc">尚未选择文件</p>
           </div>
-          <div class="upload-card" data-cat="table">
-            <h3>数据表格</h3>
-            <p class="upload-desc">支持 XLS、XLSX，可一次选择多份。</p>
-            <button class="btn-upload" data-cat="table">选择数据表格</button>
+          <div class="upload-card upload-drop" data-cat="table">
+            <svg class="drop-icon" viewBox="0 0 48 48" aria-hidden="true">
+              <path d="M38 20.5c0-.17 0-.33 0-.5 0-7.18-5.82-13-13-13-5.06 0-9.43 2.9-11.58 7.13C6.5 14.7 1 20.4 1 27.36 1 34.86 7.08 41 14.58 41H36c6.08 0 11-4.92 11-11 0-5.21-3.6-9.57-8.45-10.76l-.55-.24z" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linejoin="round" opacity=".35"/>
+              <path d="M24 44V26m0 0l-7 7m7-7l7 7" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+            <p class="drop-line">将文件拖拽到此处，或 <button type="button" class="link-btn" data-cat="table">点击上传</button></p>
+            <p class="drop-tip">支持扩展名：xls、xlsx · 可一次选择多份 · 单个文件不超过 300MB</p>
             <input type="file" class="file-input" data-cat="table" accept=".xls,.xlsx" multiple hidden>
+            <div class="upload-progress hidden">
+              <div class="up-bar"><div class="up-fill"></div></div>
+              <span class="up-pct">上传中... 0%</span>
+            </div>
             <p class="upload-state" data-state="table">尚未选择文件</p>
           </div>
         </div>
@@ -215,18 +229,32 @@
         </div>
         <div id="moreFiles" class="extra-fields hidden">
           <div class="upload-row">
-            <div class="upload-card" data-cat="template">
-              <h3>通用模板</h3>
-              <p class="upload-desc">通用模板 .docx（章节目录结构来源）。</p>
-              <button class="btn-upload" data-cat="template">选择模板</button>
+            <div class="upload-card upload-drop" data-cat="template">
+              <svg class="drop-icon" viewBox="0 0 48 48" aria-hidden="true">
+                <path d="M38 20.5c0-.17 0-.33 0-.5 0-7.18-5.82-13-13-13-5.06 0-9.43 2.9-11.58 7.13C6.5 14.7 1 20.4 1 27.36 1 34.86 7.08 41 14.58 41H36c6.08 0 11-4.92 11-11 0-5.21-3.6-9.57-8.45-10.76l-.55-.24z" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linejoin="round" opacity=".35"/>
+                <path d="M24 44V26m0 0l-7 7m7-7l7 7" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+              <p class="drop-line">将文件拖拽到此处，或 <button type="button" class="link-btn" data-cat="template">点击上传</button></p>
+              <p class="drop-tip">通用模板 .docx（章节目录结构来源）· 单个文件不超过 300MB</p>
               <input type="file" class="file-input" data-cat="template" accept=".doc,.docx" hidden>
+              <div class="upload-progress hidden">
+                <div class="up-bar"><div class="up-fill"></div></div>
+                <span class="up-pct">上传中... 0%</span>
+              </div>
               <p class="upload-state" data-state="template">尚未选择文件</p>
             </div>
-            <div class="upload-card" data-cat="skill">
-              <h3>分章技能文档</h3>
-              <p class="upload-desc">10 个分章技能 zip/md（增强评价要点）。</p>
-              <button class="btn-upload" data-cat="skill">选择技能</button>
+            <div class="upload-card upload-drop" data-cat="skill">
+              <svg class="drop-icon" viewBox="0 0 48 48" aria-hidden="true">
+                <path d="M38 20.5c0-.17 0-.33 0-.5 0-7.18-5.82-13-13-13-5.06 0-9.43 2.9-11.58 7.13C6.5 14.7 1 20.4 1 27.36 1 34.86 7.08 41 14.58 41H36c6.08 0 11-4.92 11-11 0-5.21-3.6-9.57-8.45-10.76l-.55-.24z" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linejoin="round" opacity=".35"/>
+                <path d="M24 44V26m0 0l-7 7m7-7l7 7" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+              <p class="drop-line">将文件拖拽到此处，或 <button type="button" class="link-btn" data-cat="skill">点击上传</button></p>
+              <p class="drop-tip">分章技能 zip、md，可一次选择多份（增强评价要点）</p>
               <input type="file" class="file-input" data-cat="skill" accept=".zip,.md" multiple hidden>
+              <div class="upload-progress hidden">
+                <div class="up-bar"><div class="up-fill"></div></div>
+                <span class="up-pct">上传中... 0%</span>
+              </div>
               <p class="upload-state" data-state="skill">尚未选择文件</p>
             </div>
           </div>
