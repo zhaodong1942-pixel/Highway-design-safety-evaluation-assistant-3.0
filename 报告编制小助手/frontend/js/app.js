@@ -1468,12 +1468,105 @@
     }[c]));
   }
 
+  // ============ 个性化设置（2026-12-02 新增：排版偏好 + 图表主题色，纯前端预览生效） ============
+  // 偏好存 localStorage；经 CSS 变量（--pv-*）作用于纸面预览。
+  // 注：引擎正文为固定模板格式，排版项改变的是预览呈现；Word 导出仍按后端模板。
+  const PREF_KEY = "anping_prefs";
+  const PREF_LAYOUTS = [
+    { id: "regular", name: "常规公文", desc: "标准字号与行距", fontSize: "14.5px", lineHeight: "1.9",
+      demo: ["90%", "75%", "85%"] },
+    { id: "compact", name: "紧凑图文", desc: "小字号密排，一屏多内容", fontSize: "13.5px", lineHeight: "1.6",
+      demo: ["100%", "95%", "90%"] },
+    { id: "loose", name: "宽松阅读", desc: "大字号宽行距，审阅舒适", fontSize: "15.5px", lineHeight: "2.2",
+      demo: ["85%", "65%", "75%"] },
+  ];
+  const PREF_THEMES = [
+    { id: "random", name: "随机", thBg: "#e8efff", thColor: "#1d53e6", border: "#c9d8f5", swatch: ["#2f6bff", "#7aa2ff", "#e8efff"] },
+    { id: "vitality", name: "活力", thBg: "#fdece4", thColor: "#c25826", border: "#f3cdb9", swatch: ["#e8533f", "#f5a08a", "#fdece4"] },
+    { id: "tech", name: "科技", thBg: "#e2f6f3", thColor: "#0b7f72", border: "#bfe5df", swatch: ["#0e9f8f", "#5cc5b8", "#e2f6f3"] },
+    { id: "plain", name: "素色", thBg: "#eef0f3", thColor: "#3f4652", border: "#d5dae1", swatch: ["#595f6b", "#9aa1ac", "#eef0f3"] },
+    { id: "business", name: "商务", thBg: "#e6edf8", thColor: "#1f4e8c", border: "#c3d4ec", swatch: ["#1f4e8c", "#6d97c8", "#e6edf8"] },
+    { id: "industry", name: "工业", thBg: "#f3ecdd", thColor: "#7a5c28", border: "#e2d5b8", swatch: ["#8a6d3b", "#c0a877", "#f3ecdd"] },
+  ];
+  let prefs = { layout: "regular", theme: "random" };
+
+  function loadPrefs() {
+    try {
+      const saved = JSON.parse(localStorage.getItem(PREF_KEY) || "{}");
+      if (PREF_LAYOUTS.some((l) => l.id === saved.layout)) prefs.layout = saved.layout;
+      if (PREF_THEMES.some((t) => t.id === saved.theme)) prefs.theme = saved.theme;
+    } catch (e) { /* 坏数据按默认 */ }
+  }
+
+  function applyPrefs() {
+    const layout = PREF_LAYOUTS.find((l) => l.id === prefs.layout) || PREF_LAYOUTS[0];
+    const theme = PREF_THEMES.find((t) => t.id === prefs.theme) || PREF_THEMES[0];
+    const root = document.documentElement.style;
+    root.setProperty("--pv-font-size", layout.fontSize);
+    root.setProperty("--pv-line-height", layout.lineHeight);
+    root.setProperty("--pv-th-bg", theme.thBg);
+    root.setProperty("--pv-th-color", theme.thColor);
+    root.setProperty("--pv-tbl-border", theme.border);
+  }
+
+  function savePrefs() {
+    try { localStorage.setItem(PREF_KEY, JSON.stringify(prefs)); } catch (e) { /* 忽略 */ }
+    applyPrefs();
+  }
+
+  function renderPrefPanel() {
+    const layouts = $("#prefLayouts");
+    layouts.innerHTML = PREF_LAYOUTS.map((l) =>
+      '<button type="button" class="pref-layout-card' + (l.id === prefs.layout ? " sel" : "") + '" data-id="' + l.id + '">'
+      + '<span class="pref-check">✓</span>'
+      + '<span class="pref-layout-demo">' + l.demo.map((w) => '<span class="dm-line" style="width:' + w + '"></span>').join("") + "</span>"
+      + '<span class="pl-name">' + l.name + "</span>"
+      + '<span class="pl-desc">' + l.desc + "</span></button>"
+    ).join("");
+    layouts.querySelectorAll(".pref-layout-card").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        prefs.layout = btn.dataset.id;
+        savePrefs();
+        renderPrefPanel();
+      });
+    });
+    const themes = $("#prefThemes");
+    themes.innerHTML = PREF_THEMES.map((t) =>
+      '<button type="button" class="pref-theme-card' + (t.id === prefs.theme ? " sel" : "") + '" data-id="' + t.id + '">'
+      + '<span class="pref-check">✓</span>'
+      + '<span class="pref-swatch">' + t.swatch.map((c) => '<i style="background:' + c + '"></i>').join("") + "</span>"
+      + '<span class="pt-name">' + t.name + "</span></button>"
+    ).join("");
+    themes.querySelectorAll(".pref-theme-card").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        prefs.theme = btn.dataset.id;
+        savePrefs();
+        renderPrefPanel();
+      });
+    });
+  }
+
+  function bindPrefs() {
+    loadPrefs();
+    applyPrefs();
+    $("#btnPrefOpen").addEventListener("click", () => {
+      renderPrefPanel();
+      $("#prefOverlay").classList.remove("hidden");
+    });
+    $("#btnPrefClose").addEventListener("click", () => $("#prefOverlay").classList.add("hidden"));
+    // 点遮罩空白处关闭
+    $("#prefOverlay").addEventListener("click", (e) => {
+      if (e.target === $("#prefOverlay")) $("#prefOverlay").classList.add("hidden");
+    });
+  }
+
   // ============ 启动 ============
   document.addEventListener("DOMContentLoaded", () => {
     bindUploads();
     bindExtras();
     bindGen();
     bindEditorGuards();
+    bindPrefs();
     init();
   });
 

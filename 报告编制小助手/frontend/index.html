@@ -19,6 +19,8 @@
       </div>
       <div class="topbar-right">
         <button type="button" class="btn-ghost hidden" id="btnEnterWs">文档工作台</button>
+        <button type="button" class="btn-ghost" id="btnPrefOpen"
+                title="排版偏好与图表主题色（预览即生效）">个性化</button>
         <button type="button" class="btn-ghost" id="btnNewSession"
                 title="新建空白会话；当前会话及其成果仍保留在服务端，可通过地址栏 ?pid= 找回">新建会话</button>
         <span id="serverDot" class="server-dot" title="服务状态"></span>
@@ -312,6 +314,23 @@
         </div>
       </section>
     </main>
+  </div>
+
+  <!-- ========== 个性化设置（2026-12-02 新增：排版偏好 + 图表主题色，纯前端预览即时生效） ========== -->
+  <div id="prefOverlay" class="pref-overlay hidden">
+    <div class="pref-modal">
+      <div class="pref-head">
+        <h3>个性化调整</h3>
+        <button type="button" class="pref-close" id="btnPrefClose" title="关闭">✕</button>
+      </div>
+      <div class="pref-body">
+        <p class="pref-label">内容排版<span class="pref-sub">（定制报告预览的排版风格）</span></p>
+        <div class="pref-layouts" id="prefLayouts"></div>
+        <p class="pref-label">图表主题色<span class="pref-sub">（决定表格、流程图等表的主题色，预览即生效）</span></p>
+        <div class="pref-themes" id="prefThemes"></div>
+        <p class="pref-note">设置保存于本浏览器，随时可改；对预览排版与配色即时生效，Word 导出仍按报告模板格式。</p>
+      </div>
+    </div>
   </div>
 
 </div>
