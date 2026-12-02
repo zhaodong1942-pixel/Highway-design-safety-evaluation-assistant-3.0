@@ -43,14 +43,8 @@
       pid = new URLSearchParams(location.search).get("pid");
       let st = pid ? await fetchProject(pid) : null;
       if (!st) pid = null;
-      if (!pid) {
-        const list = (await (await fetch("/api/projects")).json()).projects || [];
-        const hit = list.find((p) => p.status === "chapters_ready" || p.status === "done");
-        if (hit) {
-          pid = hit.pid;
-          st = await fetchProject(pid);
-        }
-      }
+      // 2026-12-02 定版：首页=信息填写页，不再自动捡历史有成果的会话；
+      // 历史会话经带 ?pid= 的链接恢复，落在首页，工作台由顶栏按钮手动进入
       if (!pid) {
         pid = (await (await fetch("/api/project", { method: "POST" })).json()).pid;
       }
@@ -75,7 +69,8 @@
     f_traffic_volume: "traffic_volume", f_work_time: "work_time", f_report_date: "report_date",
   };
 
-  // 载入历史会话：回填表单、上传汇总；有分章成果则直接进入文档工作台
+  // 载入历史会话：回填表单、上传汇总（2026-12-02 定版：首页=信息填写页，
+  // 有分章成果也不再自动进工作台，由顶栏「文档工作台」按钮手动进入）
   function restoreSession(st) {
     const form = st.form || {};
     Object.keys(FORM_FIELD_MAP).forEach((id) => {
@@ -91,9 +86,7 @@
         $("#errorArea").classList.remove("hidden");
         $("#errorArea").textContent = "❌ " + st.progress;
       }
-      return;
     }
-    enterWorkspace();
   }
 
   // ===== 视图切换（U1）：setup 表单流 / outline 大纲预览 / workspace 文档工作台 =====
