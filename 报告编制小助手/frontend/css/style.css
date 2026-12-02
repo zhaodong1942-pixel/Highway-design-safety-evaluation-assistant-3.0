@@ -730,3 +730,5 @@ body {
 }
 .outline-sub li:first-child { border-top: none; }
 .outline-actions { justify-content: center; margin-top: 18px; }
+/* 卡片③「生成与汇总」底部的「下一步：生成大纲」（2026-12-02 位置调整） */
+.gen-actions { justify-content: center; margin-top: 18px; }
