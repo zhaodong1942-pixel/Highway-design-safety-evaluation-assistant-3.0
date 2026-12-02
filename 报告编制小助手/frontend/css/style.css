@@ -545,6 +545,26 @@ body {
   color: var(--text);            /* 章标题本身深色 */
   margin: 18px 0 10px;
 }
+/* 按节重生成（2026-12-02 对齐商耘AI）：标题旁 ✎ 悬停显示，空节占位+快速编写 */
+.h-ops { opacity: 0; margin-left: 8px; transition: opacity .15s; }
+.doc-preview h2:hover .h-ops,
+.doc-preview h3:hover .h-ops,
+.doc-preview h4:hover .h-ops { opacity: 1; }
+.sec-regen {
+  background: none; border: none;
+  cursor: pointer;
+  color: var(--heading-blue);
+  font-size: 13px; padding: 0 2px;
+}
+.sec-regen:hover { color: var(--primary); }
+.sec-empty { margin: 4px 0 12px; }
+.sec-empty-hint { color: var(--text-3); font-size: 13.5px; margin-right: 14px; }
+.sec-fill {
+  background: none; border: none;
+  color: var(--primary); cursor: pointer;
+  font-size: 13px; padding: 0;
+}
+.sec-fill:hover { text-decoration: underline; }
 .doc-preview h2.sec, .doc-preview h3, .doc-preview h4 { color: var(--heading-blue); }
 .doc-preview h3 { font-size: 15px; font-weight: 700; margin: 16px 0 8px; }
 .doc-preview h4 { font-size: 14px; font-weight: 700; margin: 14px 0 6px; }

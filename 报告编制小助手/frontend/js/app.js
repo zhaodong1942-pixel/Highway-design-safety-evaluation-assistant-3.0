@@ -413,6 +413,13 @@
       if (!paperNo || busy) return;
       regenerateChapter(paperNo, $("#regenLink"));
     });
+    // 按节重生成（2026-12-02）：标题旁 ✎ 与空节「快速编写本节内容」共用委托
+    $("#paperPreview").addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-sec-regen]");
+      if (!btn || busy || !paperNo) return;
+      e.preventDefault();
+      regenerateSection(paperNo, btn.dataset.secRegen);
+    });
   }
 
   function setGenBusy(flag) {
@@ -609,6 +616,141 @@
   // 展示分章结果（缓存命中与轮询终态共用；UI 对齐后由调用方切入工作台）
   function showMdResult(chapters, text) {
     setProgress(100, text || "12 章分章生成完成");
+  }
+
+  // ============ 按节重生成（2026-12-02 对齐商耘AI「每个小节可单独生成」） ============
+  // 引擎按整章产出，无天然单节生成 → 等效实现（后端零改动）：
+  // 调既有整章重生成 API → 前端把新内容中的目标节拼接替换回当前 md（其余节
+  // 保留当前内容，含人工编辑）→ 走既有 save_chapter 落盘。
+  // 拼接前比对新旧标题骨架（层级+去编号文本），不一致则还原原内容，防误覆盖。
+  function splitHeadings(md) {
+    const heads = [];
+    let first = true;
+    const ls = String(md).replace(/\r\n?/g, "\n").split("\n");
+    ls.forEach((line, i) => {
+      const m = line.trim().match(/^(#{1,4})\s+(.*)$/);
+      if (!m) return;
+      if (first) { first = false; return; } // 章标题不计
+      heads.push({ idx: heads.length, i: i, level: m[1].length, text: m[2].trim() });
+    });
+    return { lines: ls, heads: heads };
+  }
+
+  function sectionBlock(lines, heads, k) {
+    // 第 k 个标题所在节的行范围 [start, end)：到下一个层级不高于它的标题或文末
+    const h = heads[k];
+    let end = lines.length;
+    for (let q = k + 1; q < heads.length; q++) {
+      if (heads[q].level <= h.level) { end = heads[q].i; break; }
+    }
+    return { start: h.i, end: end };
+  }
+
+  function spliceSection(oldMd, freshMd, secId) {
+    const m = secId.match(/^sec-\d+-(\d+)$/);
+    if (!m) return null;
+    const k = Number(m[1]);
+    const o = splitHeadings(oldMd);
+    const f = splitHeadings(freshMd);
+    const target = o.heads[k];
+    if (!target) return null;
+    // 对位键 = 层级 + 去编号标题文本；按出现序次匹配（同章同名节取第 N 个）
+    // 不要求全章骨架一致：旧会话与现行引擎存在条件节的差异（如「工作时间」），
+    // 除目标节外全部保留旧内容，故其余节增减不影响拼接安全性。
+    const key = (h) => h.level + "|" + h.text.replace(/^\d+(?:\.\d+)*\.?\s*/, "").trim();
+    let occ = -1, seen = 0;
+    for (const h of o.heads) {
+      if (key(h) === key(target)) {
+        if (h.idx === target.idx) { occ = seen; break; }
+        seen++;
+      }
+    }
+    if (occ < 0) return null;
+    let fi = -1, seen2 = 0;
+    for (const h of f.heads) {
+      if (key(h) === key(target)) {
+        if (seen2 === occ) { fi = h.idx; break; }
+        seen2++;
+      }
+    }
+    if (fi < 0) return null;
+    const ob = sectionBlock(o.lines, o.heads, k);
+    const fb = sectionBlock(f.lines, f.heads, fi);
+    return o.lines.slice(0, ob.start)
+      .concat(f.lines.slice(fb.start, fb.end))
+      .concat(o.lines.slice(ob.end))
+      .join("\n");
+  }
+
+  // 绕过前端轻校验弹窗的直写保存（按节重生成是明确的整节替换意图）
+  async function saveChapterRaw(no, content) {
+    const fd = new FormData();
+    fd.append("pid", pid);
+    fd.append("no", no);
+    fd.append("content", content);
+    const r = await fetch("/api/save_chapter", { method: "POST", body: fd });
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error || "保存失败");
+  }
+
+  async function regenerateSection(no, secId) {
+    if (busy) return;
+    if (paperEditMode && !confirm("当前处于编辑态，按节重生成将基于已保存内容进行并退出编辑。继续？")) {
+      return;
+    }
+    if (!confirm("将按内置引擎重新生成本节，本章其他节保留当前内容。继续？")) return;
+    busy = true;
+    setGenBusy(true);
+    paperEditMode = false;
+    $("#paperEditWrap").classList.add("hidden");
+    $("#paperPreview").classList.remove("hidden");
+    $("#btnToggleEdit").textContent = "✎";
+    $("#btnToggleEdit").title = "编辑本章内容";
+    $("#btnToggleEdit").classList.remove("active");
+    $("#progressArea").classList.remove("hidden");
+    $("#errorArea").classList.add("hidden");
+    setProgress(8, "正在按内置引擎重新生成本节（整章计算中）…");
+    try {
+      const oldMd = await getChapterContent(no);
+      const fd = new FormData();
+      fd.append("pid", pid);
+      fd.append("no", no);
+      fd.append("form_json", JSON.stringify(collectForm()));
+      const r = await fetch("/api/generate_chapter", { method: "POST", body: fd });
+      const j = await r.json();
+      if (!r.ok) throw new Error(j.error || "重新生成失败");
+      setProgress(70, "生成完成，正在按节替换…");
+      delete contentCache[no];
+      delete sectionCache[no];
+      const freshMd = await getChapterContent(no);
+      const spliced = spliceSection(oldMd, freshMd, secId);
+      if (spliced === null) {
+        // 结构不一致：立即还原原内容，避免覆盖其他节的当前状态
+        await saveChapterRaw(no, oldMd);
+        contentCache[no] = oldMd;
+        await ensureSections(no);
+        renderPreview(no, oldMd);
+        setProgress(0, "");
+        alert("重新生成的章节结构与当前不一致，已保留本章原内容。可改用整章「重新生成」。");
+      } else {
+        await saveChapterRaw(no, spliced);
+        contentCache[no] = spliced;
+        editorOriginal = spliced;
+        await ensureSections(no);
+        renderPreview(no, spliced);
+        setProgress(100, "本节已重新生成（其余节内容未变动）");
+      }
+      await refreshChapterListFromProject();
+      refreshWordCount();
+    } catch (e) {
+      setProgress(0, "");
+      $("#errorArea").classList.remove("hidden");
+      $("#errorArea").textContent = "❌ 本节重生成失败：" + e.message;
+    } finally {
+      busy = false;
+      setGenBusy(false);
+      refreshGenButtons();
+    }
   }
 
   // ---- 阶段2：合并分章 → 完整报告（DOCX + 全文 MD + ZIP） ----
@@ -981,6 +1123,31 @@
     let secIdx = 0;           // 节序号（锚点 id 与 ensureSections 一致）
     let secTop = 0, secSub = 0; // 展示编号计数：节序 / 当前节下小节序
 
+    // 预扫描（2026-12-02 按节生成）：与 secIdx 同规则登记各节标题（非首个、H1~H4），
+    // 记录其正文是否为空（到下一个任意级标题前无内容行），空节显示占位+快速编写
+    const secEmpty = {};
+    {
+      let seenFirst = false, curLine = -1, hasBody = false;
+      for (let i = 0; i < lines.length; i++) {
+        const t = lines[i].trim();
+        const hm = t.match(/^(#{1,6})\s+/);
+        if (hm) {
+          if (!seenFirst) { seenFirst = true; curLine = -1; hasBody = false; continue; }
+          if (hm[1].length <= 4) {
+            if (curLine >= 0) secEmpty[curLine] = !hasBody;
+            curLine = i;
+            hasBody = false;
+          } else if (curLine >= 0) {
+            secEmpty[curLine] = !hasBody;
+            curLine = -1;
+          }
+        } else if (t && curLine >= 0) {
+          hasBody = true;
+        }
+      }
+      if (curLine >= 0) secEmpty[curLine] = !hasBody;
+    }
+
     const flushPara = () => {
       if (para.length) {
         html += "<p>" + escInline(para.join(" ")) + "</p>";
@@ -1006,7 +1173,8 @@
       rows = [];
     };
 
-    for (const raw of lines) {
+    for (let li = 0; li < lines.length; li++) {
+      const raw = lines[li];
       const t = raw.trim();
       if (t.startsWith("|")) { flushPara(); flushList(); rows.push(t); continue; }
       flushTable();
@@ -1020,7 +1188,7 @@
           firstHeading = false;
         } else if (lvl <= 4) {
           // 锚点编号规则与 parseSections 一致：其余 H2~H4 依次编号
-          const id = ' id="sec-' + no + "-" + secIdx + '"';
+          const idVal = "sec-" + no + "-" + secIdx;
           secIdx++;
           // 展示编号与 parseSections 同规则：节=章号.节序，小节=章号.节序.小节序
           let disp = m[2].trim();
@@ -1028,8 +1196,18 @@
           else { secSub++; }
           const num = lvl <= 3 ? no + "." + secTop : no + "." + secTop + "." + secSub;
           if (!alreadyNumbered(disp)) disp = num + " " + disp;
-          if (lvl <= 2) html += "<h2" + id + ' class="sec">' + escInline(disp) + "</h2>";
-          else html += "<h" + lvl + id + ">" + escInline(disp) + "</h" + lvl + ">";
+          // 标题旁 ✎ = 按节重生成（参考商耘AI 每小节可单独生成）
+          const ops = '<span class="h-ops"><button type="button" class="sec-regen"'
+            + ' data-sec-regen="' + idVal + '"'
+            + ' title="按内置引擎重新生成本节（本章其他节保留当前内容）">✎</button></span>';
+          if (lvl <= 2) html += "<h2" + ' id="' + idVal + '" class="sec">' + escInline(disp) + ops + "</h2>";
+          else html += "<h" + lvl + ' id="' + idVal + '">' + escInline(disp) + ops + "</h" + lvl + ">";
+          // 空节：显示占位与「快速编写本节内容」（对齐参考页交互）
+          if (secEmpty[li]) {
+            html += '<div class="sec-empty"><span class="sec-empty-hint">请输入或智能填写...</span>'
+              + '<button type="button" class="sec-fill" data-sec-regen="' + idVal + '"'
+              + ' title="按内置引擎生成本节内容">✍ 快速编写本节内容</button></div>';
+          }
         } else {
           html += "<h" + lvl + ">" + escInline(m[2].trim()) + "</h" + lvl + ">";
         }
