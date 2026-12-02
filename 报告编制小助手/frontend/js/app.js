@@ -420,6 +420,9 @@
       e.preventDefault();
       regenerateSection(paperNo, btn.dataset.secRegen);
     });
+    // 章节内容来源切换（2026-12-02）：手动输入 / 内置引擎生成
+    $("#srcManual").addEventListener("click", () => setChapterSource("manual"));
+    $("#srcEngine").addEventListener("click", () => setChapterSource("engine"));
   }
 
   function setGenBusy(flag) {
@@ -570,6 +573,7 @@
       file: String((ready[k] || {}).path || "").split(/[\\/]/).pop(),
       edited: !!(ready[k] || {}).edited,
       skill: !!(ready[k] || {}).skill,
+      source: (ready[k] || {}).source === "manual" ? "manual" : "engine",
     }));
     const cnt = Object.values(ready).filter((v) => v && v.ok).length;
     wsAvailable = cnt > 0;
@@ -582,6 +586,13 @@
   // btn：触发按钮/链接（树节点 ↻ 或纸面「重新生成」），用于忙碌态展示
   async function regenerateChapter(no, btn) {
     if (busy) return;
+    // 来源防护：手动输入章的重生成会覆盖人工内容，且后端将来源置回 engine
+    const cmeta = wsChapters.find((c) => Number(c.no) === Number(no));
+    if (cmeta && cmeta.source === "manual" &&
+        !confirm("第" + no + "章来源为「手动输入」，重新生成将覆盖手动内容，"
+          + "且来源将切换为「内置引擎生成」。继续？")) {
+      return;
+    }
     busy = true;
     setGenBusy(true);
     const oldText = btn ? btn.textContent : "";
@@ -601,7 +612,12 @@
       await ensureSections(no); // 重取本章节列表（目录树重绘时使用）
       await refreshChapterListFromProject();
       // 若重生成的是纸面当前章：重新载入（dirty 时有切换确认，避免旧内容覆盖新成果）
-      if (Number(paperNo) === Number(no)) await openChapterPaper(no);
+      if (Number(paperNo) === Number(no)) {
+        await openChapterPaper(no);
+        // 重生成后后端已把来源置回 engine，同步切换器显示
+        const cm = wsChapters.find((c) => Number(c.no) === Number(no));
+        syncSourceSwitch(cm ? cm.source : "engine");
+      }
     } catch (e) {
       alert("第" + no + "章重新生成失败：" + e.message);
     } finally {
@@ -610,6 +626,46 @@
       $$(".toc-btn").forEach((b) => { b.style.pointerEvents = ""; b.style.opacity = ""; });
       if (btn) btn.textContent = oldText;
       refreshGenButtons();
+    }
+  }
+
+  // ============ 章节内容来源配置（2026-12-02） ============
+  // manual=手动输入：内容以编辑为准，整批生成跳过本章（后端 skip_nos）；
+  // engine=内置引擎生成：默认，重生成/整批生成都包含。
+  // 切换来源不改动内容（保留各章已有内容）；engine 切换可选择立即重算。
+  function syncSourceSwitch(src) {
+    $("#srcManual").classList.toggle("active", src === "manual");
+    $("#srcEngine").classList.toggle("active", src !== "manual");
+  }
+
+  async function postChapterSource(no, src) {
+    const fd = new FormData();
+    fd.append("pid", pid);
+    fd.append("no", no);
+    fd.append("source", src);
+    const r = await fetch("/api/set_chapter_source", { method: "POST", body: fd });
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error || "设置失败");
+  }
+
+  async function setChapterSource(src) {
+    if (!paperNo || busy) return;
+    const meta = wsChapters.find((c) => Number(c.no) === Number(paperNo));
+    if (!meta || meta.source === src) return;
+    if (isEditorDirty() && !confirm("有未保存的修改，请先保存或取消编辑后再切换来源。")) return;
+    try {
+      await postChapterSource(paperNo, src);
+      meta.source = src;
+      syncSourceSwitch(src);
+      renderTocTree(); // 刷新目录树「手动」徽标
+    } catch (e) {
+      alert("设置章节来源失败：" + e.message);
+      return;
+    }
+    if (src === "engine" &&
+        confirm("已切换为「内置引擎生成」。是否立即按内置引擎重新生成本章？\n"
+          + "（「取消」= 仅切换来源，内容保持不变，可稍后点「内容不满意？重新生成」）")) {
+      regenerateChapter(paperNo);
     }
   }
 
@@ -695,6 +751,12 @@
 
   async function regenerateSection(no, secId) {
     if (busy) return;
+    // 来源防护：手动输入章的重生成会覆盖人工内容，且后端将来源置回 engine
+    const cmeta = wsChapters.find((c) => Number(c.no) === Number(no));
+    if (cmeta && cmeta.source === "manual" &&
+        !confirm("第" + no + "章来源为「手动输入」，重新生成本节将覆盖该节的人工内容。继续？")) {
+      return;
+    }
     if (paperEditMode && !confirm("当前处于编辑态，按节重生成将基于已保存内容进行并退出编辑。继续？")) {
       return;
     }
@@ -754,7 +816,9 @@
   }
 
   // ---- 阶段2：合并分章 → 完整报告（DOCX + 全文 MD + ZIP） ----
-  async function assembleDocx() {
+  async function assembleDocx(force) {
+    // force 仅由空章确认后的重试传入（事件绑定传入的 Event 对象视为未强制）
+    force = force === true;
     if (busy) return;
     busy = true;
     setGenBusy(true);
@@ -770,10 +834,23 @@
 
     const fd = new FormData();
     fd.append("pid", pid);
+    if (force) fd.append("force", "true");
     try {
       const r = await fetch("/api/assemble_docx", { method: "POST", body: fd });
-      const j = await r.json();
-      if (!r.ok) throw new Error(j.error || "完整报告生成失败");
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) {
+        // 空内容防护（章节来源配置）：手动来源的空章 → 确认后强制导出
+        if (Array.isArray(j.empty_chapters) && !force &&
+            confirm((j.error || "存在空章节")
+              + "\n\n是否强制导出？空章将按现状（仅章标题）进入成果文件。")) {
+          busy = false;
+          setGenBusy(false);
+          dxBtn.querySelector(".btn-label").textContent = oldLabel;
+          abBtn.textContent = abOld;
+          return assembleDocx(true);
+        }
+        throw new Error(j.error || "完整报告生成失败");
+      }
       setProgress(100, "完整报告已生成");
       await renderResult(j);
     } catch (e) {
@@ -912,8 +989,11 @@
       const li = document.createElement("li");
       li.className = "toc-ch" + (failed ? " fail" : "")
         + (Number(paperNo) === Number(c.no) ? " sel" : "");
-      // 章节状态徽标：已人工编辑 / 内置引擎生成（技能章不标，为默认口径）
+      // 章节状态徽标：来源（手动输入）/ 已人工编辑 / 内置引擎生成（技能章不标，为默认口径）
       let badges = "";
+      if (c.source === "manual") {
+        badges += '<span class="ch-badge manual" title="本章来源为手动输入：整批生成时保留现有内容，不重算">手动</span>';
+      }
       if (c.edited) badges += '<span class="ch-badge edited" title="该章已人工编辑，导出按编辑后内容">已编辑</span>';
       if (c.skill === false && c.no >= 5 && c.no <= 11) {
         badges += '<span class="ch-badge builtin" title="本章由内置引擎生成（未使用分章技能）">内置</span>';
@@ -1089,6 +1169,7 @@
       $("#paperTitle").textContent = "第" + no + "章 " + editorTitle;
       editorBaseMeta =
         (meta.skill ? "🧩 技能生成" : "内置引擎") + (meta.edited ? " · 已人工编辑" : " · 未编辑");
+      syncSourceSwitch(meta.source || "engine");
       renderPreview(no, content);
       setPaperModePreview();
       updateEditorDirty();

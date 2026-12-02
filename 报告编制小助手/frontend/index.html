@@ -70,6 +70,10 @@
         <div class="paper-head">
           <h1 id="paperTitle" class="paper-title">章节</h1>
           <span class="paper-head-ops">
+            <span class="src-switch" id="srcSwitch" title="章节内容来源：手动输入=以编辑内容为准，整批生成时保留；内置引擎生成=可随时重算覆盖">
+              <button type="button" class="src-btn" id="srcManual" data-src="manual">手动输入</button>
+              <button type="button" class="src-btn" id="srcEngine" data-src="engine">内置引擎生成</button>
+            </span>
             <a href="#" id="regenLink" class="regen-link" title="按内置引擎重新生成本章">内容不满意？重新生成</a>
             <button type="button" class="icon-btn" id="btnToggleEdit" title="编辑本章内容">✎</button>
           </span>
