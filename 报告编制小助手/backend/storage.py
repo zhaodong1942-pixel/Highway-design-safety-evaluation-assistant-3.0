@@ -156,7 +156,7 @@ def set_chapters_ready(pid, results, upload_version=None):
         for r in results:
             no = str(r.get("no"))
             p = r.get("path")
-            entry = {
+            ready[no] = {
                 "ok": bool(r.get("md") and p and os.path.exists(p)),
                 "path": p,
                 "size": os.path.getsize(p) if p and os.path.exists(p) else 0,
@@ -164,13 +164,6 @@ def set_chapters_ready(pid, results, upload_version=None):
                 "skill": bool(r.get("skill")),
                 "gen_at": time.strftime("%Y-%m-%d %H:%M:%S"),
             }
-            # 可选字段透传（2026-12-02 章节来源配置）：手动保留章携带 edited/source；
-            # 引擎重生成章由调用方置 source=engine。缺省按 engine 处理。
-            if "edited" in r:
-                entry["edited"] = bool(r.get("edited"))
-            if "source" in r:
-                entry["source"] = r.get("source")
-            ready[no] = entry
         meta["chapters_ready"] = ready
         meta["chapters_version"] = upload_version
         _save_meta(project_root(pid), meta)

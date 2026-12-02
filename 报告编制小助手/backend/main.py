@@ -262,19 +262,9 @@ def generate(pid: str = Form(..., pattern=_PID_PATTERN), form_json: str = Form("
 
         # 3. 逐章生成 md（第5~10章优先调用分章技能脚本）
         progress("逐章生成 md（调用分章技能）…", 0.6)
-        # 章节来源配置（2026-12-02）：来源=手动输入的章跳过重算，保留人工内容
-        ready_prior, _, _ = storage.get_chapters_ready(pid)
-        manual_nos = {int(k) for k, v in (ready_prior or {}).items()
-                      if v.get("source") == "manual" and v.get("ok")}
         ch_results = chapters.generate_all(
             data.get("project_name", ""), data, form, v85_result, md_dir,
-            progress, files=files, skill_work_dir=skill_dir, skip_nos=manual_nos)
-        for r in ch_results:
-            if r.get("manual"):
-                pr = (ready_prior or {}).get(str(r["no"]), {})
-                r["skill"] = pr.get("skill", False)
-                r["edited"] = pr.get("edited", False)
-                r["source"] = "manual"
+            progress, files=files, skill_work_dir=skill_dir)
         skill_used = [c["no"] for c in ch_results if c.get("skill")]
         # 2026-08-20 修复：第11章（结论技能）失败也上报前端——
         # 此前仅报 5~10 章，第11章技能失败被静默回退内置生成器（gen_ch11 硬编码
@@ -448,23 +438,9 @@ def _generate_chapters_task(pid, form):
             progress("解析基础资料…", 0.15)
             files, data, v85_result, root, md_dir, out_dir, skill_dir = _prepare_context(pid, form)
             progress("逐章生成 md（调用分章技能）…", 0.6)
-            # 章节来源配置（2026-12-02）：来源=手动输入的章跳过重算，保留人工内容
-            ready_prior, _, _ = storage.get_chapters_ready(pid)
-            manual_nos = {int(k) for k, v in (ready_prior or {}).items()
-                          if v.get("source") == "manual" and v.get("ok")}
-            if manual_nos:
-                progress("第%s章为手动输入，保留现有内容…"
-                         % "、".join(str(n) for n in sorted(manual_nos)), 0.6)
             ch_results = chapters.generate_all(
                 data.get("project_name", ""), data, form, v85_result, md_dir,
-                progress, files=files, skill_work_dir=skill_dir, skip_nos=manual_nos)
-            # 手动保留章透传原状态（技能/已编辑/来源标记），避免徽标与来源丢失
-            for r in ch_results:
-                if r.get("manual"):
-                    pr = (ready_prior or {}).get(str(r["no"]), {})
-                    r["skill"] = pr.get("skill", False)
-                    r["edited"] = pr.get("edited", False)
-                    r["source"] = "manual"
+                progress, files=files, skill_work_dir=skill_dir)
             ready = storage.set_chapters_ready(pid, ch_results)
             # 顶层技能上报（P0-2）：供 /api/project/{pid} 轮询时给失败章红色高亮
             # 并展示原因；口径同 /api/generate（仅 5~11 章）
@@ -558,7 +534,6 @@ def generate_chapter(pid: str = Form(..., pattern=_PID_PATTERN), no: int = Form(
         ready[str(no)] = {
             "ok": True, "path": path, "size": os.path.getsize(path),
             "title": ch["title"], "skill": False,
-            "source": "engine",
             "gen_at": time.strftime("%Y-%m-%d %H:%M:%S"),
         }
         storage.set_meta(pid, chapters_ready=ready)
@@ -636,38 +611,12 @@ def save_chapter(pid: str = Form(..., pattern=_PID_PATTERN), no: int = Form(...)
     return {"status": "ok", "no": no, "file": os.path.basename(path)}
 
 
-@app.post("/api/set_chapter_source")
-def set_chapter_source(pid: str = Form(..., pattern=_PID_PATTERN), no: int = Form(...),
-                       source: str = Form(...)):
-    """设置章节内容来源（2026-12-02 章节来源配置）：manual=手动输入 / engine=内置引擎生成。
-
-    - 仅切换标记，不改章节内容（保留各章已有内容）
-    - 空内容/覆盖等交互防护在前端；单章重生成成功后由后端置回 source=engine
-    - 边界红线：不动 upload_version / chapters_version（来源切换不触发缓存失效）
-    """
-    if source not in ("manual", "engine"):
-        return JSONResponse({"error": "来源取值无效（仅支持 manual / engine）"}, status_code=400)
-    if no < 1 or no > 12:
-        return JSONResponse({"error": "章号超出范围（仅支持 1~12 章）"}, status_code=400)
-    meta = storage.get_meta(pid)
-    if not meta:
-        return JSONResponse({"error": "项目会话不存在"}, status_code=404)
-    ready, _, _ = storage.get_chapters_ready(pid)
-    entry = ready.get(str(no))
-    if not entry or not entry.get("ok"):
-        return JSONResponse({"error": "第%d章尚未生成分章，无法设置来源" % no}, status_code=400)
-    entry["source"] = source
-    storage.set_meta(pid, chapters_ready=ready)
-    return {"status": "ok", "no": no, "source": source}
-
-
 # ---------------- 两阶段生成：完整报告（阶段2：合并 + DOCX） ----------------
 @app.post("/api/assemble_docx")
-def assemble_docx(pid: str = Form(..., pattern=_PID_PATTERN), force: bool = Form(False)):
+def assemble_docx(pid: str = Form(..., pattern=_PID_PATTERN)):
     """阶段2：读取已生成的分章 md → 合并全文 MD → DOCX（模板基底）→ ZIP。
 
-    边界：分章未全部生成 → 400；基础资料已更新（版本失效）→ 409；
-    手动来源的空章 → 400 并列出空章清单，前端确认后可带 force=True 强制导出。
+    边界：分章未全部生成 → 400；基础资料已更新（版本失效）→ 409。
     不重新计算 V85 / 不重跑技能，仅文件 I/O + 模板合成（避免重复计算）。
     """
     meta = storage.get_meta(pid)
@@ -682,26 +631,6 @@ def assemble_docx(pid: str = Form(..., pattern=_PID_PATTERN), force: bool = Form
         return JSONResponse(
             {"error": "分章尚未生成：%s（请先点击“分章 Markdown”按钮）"
              % "、".join("第%d章" % n for n in missing)}, status_code=400)
-
-    # 空内容防护（2026-12-02 章节来源配置）：手动输入的空章列入清单，
-    # 未带 force 时拦截返回；前端确认后可强制导出空章。
-    if not force:
-        empty_nos = []
-        for no in range(1, 13):
-            entry = ready[str(no)]
-            if entry.get("source", "engine") != "manual":
-                continue  # 引擎生成的章由生成器保证结构，不做空判断
-            with open(entry["path"], encoding="utf-8") as f:
-                txt = f.read().replace("\r\n", "\n")
-            body = "\n".join(txt.split("\n")[1:])  # 去掉首个标题行（章标题）
-            if not body.replace("#", "").strip():
-                empty_nos.append(no)
-        if empty_nos:
-            return JSONResponse(
-                {"error": "以下章节为手动输入且内容为空：%s。请填写内容或重新生成后再导出；"
-                          "如确认保留空章导出，请选择强制导出。"
-                 % "、".join("第%d章" % n for n in empty_nos),
-                 "empty_chapters": empty_nos}, status_code=400)
 
     root = storage.project_root(pid)
     out_dir = os.path.join(root, "output")

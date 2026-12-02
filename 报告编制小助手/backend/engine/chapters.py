@@ -1651,17 +1651,13 @@ def number_headings(no, md):
 
 
 def generate_all(project, data, form, v85_result, out_md_dir, progress=None,
-                 files=None, skill_work_dir=None, skills_enabled=True,
-                 skip_nos=None):
+                 files=None, skill_work_dir=None, skills_enabled=True):
     """逐章生成 md 文件，返回 [{no, title, file, md, skill}]
 
     - skills_enabled 且可用时，第5~10章优先调用分章技能脚本（skills_runner），
       成功用技能成果，失败自动回退内置生成器（不中断流程）
     - files: 上传文件 {文件名: 路径}（技能需要原始 xlsx/docx）
     - skill_work_dir: 技能中间文件目录
-    - skip_nos: 来源为「手动输入」的章号集合（2026-12-02 章节来源配置）。
-      这些章不重算，直接沿用磁盘上现有 md（保留人工内容）；文件缺失时回退引擎生成。
-      results 对应项带 manual=True，由调用方补齐 skill/edited/source 透传字段。
     """
     os.makedirs(out_md_dir, exist_ok=True)
     skill_results = {}
@@ -1684,14 +1680,6 @@ def generate_all(project, data, form, v85_result, out_md_dir, progress=None,
     for i, ch in enumerate(CHAPTERS, 1):
         if progress:
             progress("正在生成%s…" % ch["title"], i / total)
-        path = os.path.join(out_md_dir, ch["file"])
-        # 来源=手动输入：沿用磁盘现有 md，不重算（2026-12-02 章节来源配置）
-        if skip_nos and ch["no"] in skip_nos and os.path.exists(path):
-            md_out = open(path, encoding="utf-8").read()
-            results.append({"no": ch["no"], "title": ch["title"], "file": ch["file"],
-                            "md": md_out, "md_src": md_out, "path": path,
-                            "skill": False, "manual": True, "error": ""})
-            continue
         gen = GEN_MAP.get(ch["no"])
         sr = skill_results.get(ch["no"])
         used_skill = False
@@ -1709,6 +1697,7 @@ def generate_all(project, data, form, v85_result, out_md_dir, progress=None,
             md = "## %s %s\n\n（该章内容待补充）" % (ch["no"], ch["title"])
         # 编号写盘（对齐商耘AI 交付样式）；一致性校验仍用未编号原文 md_src
         md_out = number_headings(ch["no"], md)
+        path = os.path.join(out_md_dir, ch["file"])
         with open(path, "w", encoding="utf-8") as f:
             f.write(md_out)
         results.append({"no": ch["no"], "title": ch["title"], "file": ch["file"],
@@ -1725,9 +1714,8 @@ def generate_all(project, data, form, v85_result, out_md_dir, progress=None,
                     if r["no"] == no:
                         r["consistency"] = cons
 
-        # 第1~3章：合并后与 golden 比对（含手动来源章时跳过，人工内容不做 golden 比对）
-        if (GOLDEN_CH1_3 and os.path.exists(GOLDEN_CH1_3)
-                and not any(r.get("manual") for r in results if r["no"] in (1, 2, 3))):
+        # 第1~3章：合并后与 golden 比对
+        if GOLDEN_CH1_3 and os.path.exists(GOLDEN_CH1_3):
             merged = os.path.join(out_md_dir, "_ch1_3_merged.md")
             stage = (form or {}).get("design_stage") or (data or {}).get("design_stage") or ""
             # 标题去重：project 常已含设计阶段（如"…两阶段施工图设计"），stage 已包含则不再拼接
@@ -1752,8 +1740,7 @@ def generate_all(project, data, form, v85_result, out_md_dir, progress=None,
             if not golden or not os.path.exists(golden):
                 continue
             r = next((x for x in results if x["no"] == no), None)
-            if not r or not r.get("md") or r.get("manual"):
-                # manual=True：来源为手动输入的章，人工内容不参与 golden 比对
+            if not r or not r.get("md"):
                 continue
             tmp = os.path.join(out_md_dir, "_ch%d_tmp.md" % no)
             with open(tmp, "w", encoding="utf-8") as f:
