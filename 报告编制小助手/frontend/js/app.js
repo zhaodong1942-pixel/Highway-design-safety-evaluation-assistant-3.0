@@ -14,7 +14,8 @@
   let skillsFailedMsgs = {};
 
   // ===== 两态视图与工作台状态（2026-12-01 UI 对齐） =====
-  let view = "setup";           // setup=生成前表单流 / workspace=文档工作台
+  // view: setup=生成前表单流 / outline=大纲预览页（2026-12-02 新增中间态） / workspace=文档工作台
+  let view = "setup";
   let wsAvailable = false;      // 是否已有分章成果（决定顶栏「文档工作台」入口）
   let wsChapters = [];          // 最近一次项目状态应用时的章节数组
   const contentCache = {};      // no -> 章节 md 内容（目录树节列表/纸面预览复用）
@@ -95,10 +96,11 @@
     enterWorkspace();
   }
 
-  // ===== 两态切换（U1） =====
+  // ===== 视图切换（U1）：setup 表单流 / outline 大纲预览 / workspace 文档工作台 =====
   function setView(v) {
     view = v;
-    $("#setupView").classList.toggle("hidden", v === "workspace");
+    $("#setupView").classList.toggle("hidden", v !== "setup");
+    $("#outlineView").classList.toggle("hidden", v !== "outline");
     $("#workspace").classList.toggle("hidden", v !== "workspace");
     $("#docBar").classList.toggle("hidden", v !== "workspace");
     $("#btnEnterWs").classList.toggle("hidden", v === "workspace" || !wsAvailable);
@@ -380,6 +382,8 @@
         + (f.design_speed ? "\n  设计速度：" + f.design_speed + " km/h" : "")
         + (f.road_class ? "\n  公路等级：" + f.road_class : ""));
     });
+    // 下一步：生成大纲（2026-12-02 新增）→ 进入大纲预览页，而非直接分章编辑
+    $("#btnToOutline").addEventListener("click", openOutline);
     // 新建会话（会话续用后必须有出口）：创建空白会话并带 ?pid= 重新进入
     $("#btnNewSession").addEventListener("click", async () => {
       if (busy) return;
@@ -392,11 +396,68 @@
     });
   }
 
+  // ============ 大纲预览页（2026-12-02 新增：分章生成前的中间态，纯前端） ============
+  // 展示报告 12 章框架：已有分章成果时展示真实章/节标题树，否则按引擎固定
+  // 章标题（与 backend/engine/chapters.py CHAPTERS 一致）显示「待生成」。
+  // 「开始生成章节」复用既有 generateChapters 流程，完成后照常进入工作台。
+  const DEFAULT_OUTLINE = [
+    { no: 1, title: "概述" },
+    { no: 2, title: "建设项目概况" },
+    { no: 3, title: "总体评价" },
+    { no: 4, title: "运行速度协调性评价" },
+    { no: 5, title: "路线" },
+    { no: 6, title: "路侧" },
+    { no: 7, title: "桥梁" },
+    { no: 8, title: "隧道" },
+    { no: 9, title: "平面交叉" },
+    { no: 10, title: "交通工程及沿线设施" },
+    { no: 11, title: "评价结论与建议" },
+    { no: 12, title: "附件：运行速度计算表" },
+  ];
+
+  async function openOutline() {
+    if (busy) return;
+    await refreshChapterListFromProject();
+    renderOutline();
+    setView("outline");
+  }
+
+  function renderOutline() {
+    const ul = $("#outlineTree");
+    ul.innerHTML = "";
+    const readyMap = {};
+    wsChapters.forEach((c) => { readyMap[c.no] = c; });
+    DEFAULT_OUTLINE.forEach((def) => {
+      const real = readyMap[def.no];
+      const li = document.createElement("li");
+      li.className = "outline-ch";
+      li.innerHTML =
+        '<div class="outline-row">'
+        + '<span class="outline-no">' + def.no + "</span>"
+        + '<span class="outline-title">第' + def.no + "章 " + esc(real ? real.title || def.title : def.title) + "</span>"
+        + '<span class="outline-badge ' + (real ? "ready" : "pending") + '">'
+        + (real ? "已生成" : "待生成") + "</span></div>"
+        + '<ul class="outline-sub"></ul>';
+      ul.appendChild(li);
+      // 已生成章异步补节标题（复用目录树缓存，本地请求开销可接受）
+      if (real) {
+        ensureSections(def.no).then((secs) => {
+          const sub = li.querySelector(".outline-sub");
+          if (!sub) return;
+          sub.innerHTML = (secs || []).map((s) => "<li>" + esc(s.text) + "</li>").join("");
+        }).catch(() => { /* 节列表读取失败时仅显示章级标题 */ });
+      }
+    });
+  }
+
   // ============ 生成（两阶段：分章 Markdown → 完整报告） ============
   function bindGen() {
     $("#btnGenMd").addEventListener("click", generateChapters);
     $("#btnGenDocx").addEventListener("click", assembleDocx);
     $("#btnAssemble").addEventListener("click", assembleDocx);
+    // 大纲预览页：返回表单 / 开始生成章节（复用既有分章生成流程）
+    $("#btnOutlineBack").addEventListener("click", () => setView("setup"));
+    $("#btnStartGen").addEventListener("click", generateChapters);
     $("#btnBackSetup").addEventListener("click", () => {
       if (isEditorDirty() &&
           !confirm("当前章节有未保存的修改，离开工作台后将丢失。确定离开？")) return;
@@ -433,6 +494,12 @@
     dxBtn.disabled = flag;
     mdBtn.classList.toggle("generating", flag);
     dxBtn.classList.toggle("generating", flag);
+    // 大纲页「开始生成章节」同步置灰（2026-12-02 新增）
+    const startBtn = $("#btnStartGen");
+    if (startBtn) {
+      startBtn.disabled = flag;
+      startBtn.title = flag ? "任务执行中，请稍候…" : "";
+    }
     // 工作台标题条的「汇总 Word 报告」与两个生成大按钮同步置灰
     const ab = $("#btnAssemble");
     if (ab) ab.disabled = flag;
@@ -911,6 +978,12 @@
       // 阶段1：未上传基础资料时禁用
       mdBtn.disabled = !hasData || busy;
       mdBtn.title = hasData ? "生成/重新生成 12 章分章 Markdown" : "请先上传基础资料";
+      // 大纲页「开始生成章节」与阶段1同口径（2026-12-02 新增）
+      const startBtn = $("#btnStartGen");
+      if (startBtn) {
+        startBtn.disabled = !hasData || busy;
+        startBtn.title = hasData ? "按以上大纲生成分章 Markdown" : "请先上传基础资料";
+      }
       // 阶段2：需 12 章分章就绪且缓存未失效
       const dxDisabled = busy || !hasData || stale || cnt < 12;
       dxBtn.disabled = dxDisabled;

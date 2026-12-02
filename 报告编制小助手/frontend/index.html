@@ -152,7 +152,9 @@
         </form>
         <div class="form-actions">
           <button type="button" class="btn-secondary" id="btnToggleExtra">更多信息（可选）</button>
-          <button type="button" class="btn-primary" id="btnConfirmInfo">确认项目信息</button>
+          <button type="button" class="btn-secondary" id="btnConfirmInfo">确认项目信息</button>
+          <button type="button" class="btn-primary" id="btnToOutline"
+                  title="进入报告大纲预览页（12 章框架），确认后再开始生成分章">下一步：生成大纲</button>
         </div>
 
         <!-- 折叠：扩展字段（栋哥 2026-08-20：2 排 × 3 列共 6 个信息，项目号移到最后） -->
@@ -304,6 +306,27 @@
       </section>
 
       <p class="footer-disclaimer">生成成果为报告编制初稿；正式报送前应由具备相应资质的评价人员结合全套设计文件、现场调查及规范原文复核签认。</p>
+    </main>
+  </div>
+
+  <!-- ========== 大纲预览页（2026-12-02 新增：分章生成前的中间态，纯前端） ========== -->
+  <div id="outlineView" class="hidden">
+    <main class="main">
+      <section class="card">
+        <div class="card-head">
+          <span class="card-num">📋</span>
+          <div>
+            <h2 class="card-title">报告大纲</h2>
+            <p class="card-sub" id="outlineSub">报告将按以下章节框架生成分章 Markdown；确认框架后点击「开始生成章节」。</p>
+          </div>
+        </div>
+        <ul id="outlineTree" class="outline-tree"></ul>
+        <div class="form-actions outline-actions">
+          <button type="button" class="btn-secondary" id="btnOutlineBack">返回修改信息</button>
+          <button type="button" class="btn-primary" id="btnStartGen"
+                  title="按以上大纲生成分章 Markdown">开始生成章节</button>
+        </div>
+      </section>
     </main>
   </div>
 
