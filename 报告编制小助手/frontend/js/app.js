@@ -452,8 +452,7 @@
 
   // ============ 生成（两阶段：分章 Markdown → 完整报告） ============
   function bindGen() {
-    $("#btnGenMd").addEventListener("click", generateChapters);
-    $("#btnGenDocx").addEventListener("click", assembleDocx);
+    // 2026-12-02：卡片③两个生成大按钮已删除，分章生成经大纲页 btnStartGen 触发
     $("#btnAssemble").addEventListener("click", assembleDocx);
     // 大纲预览页：返回表单 / 开始生成章节（复用既有分章生成流程）
     $("#btnOutlineBack").addEventListener("click", () => setView("setup"));
@@ -488,25 +487,15 @@
   }
 
   function setGenBusy(flag) {
-    const mdBtn = $("#btnGenMd");
-    const dxBtn = $("#btnGenDocx");
-    mdBtn.disabled = flag;
-    dxBtn.disabled = flag;
-    mdBtn.classList.toggle("generating", flag);
-    dxBtn.classList.toggle("generating", flag);
     // 大纲页「开始生成章节」同步置灰（2026-12-02 新增）
     const startBtn = $("#btnStartGen");
     if (startBtn) {
       startBtn.disabled = flag;
       startBtn.title = flag ? "任务执行中，请稍候…" : "";
     }
-    // 工作台标题条的「汇总 Word 报告」与两个生成大按钮同步置灰
+    // 工作台标题条的「汇总 Word 报告」同步置灰；恢复后由 refreshGenButtons() 重设业务提示
     const ab = $("#btnAssemble");
     if (ab) ab.disabled = flag;
-    // 置灰期间给出悬停说明；恢复后由 refreshGenButtons() 重设各自的业务提示
-    const tip = flag ? "任务执行中，请稍候…" : "";
-    mdBtn.title = tip;
-    dxBtn.title = tip;
   }
 
   // ---- 阶段1：生成分章 Markdown ----
@@ -514,7 +503,6 @@
   // 前端每 1s 轮询 GET /api/project/{pid}，用 progress_ratio 驱动进度条、
   // progress 驱动文案；status 变为 chapters_ready / error 时停止并进入工作台。
   let mdPollTimer = null;
-  let mdBtnOldLabel = "";
   // 轮询健壮性：对连续失败计数，达阈值即停止并提示服务连接中断。
   const MD_POLL_MAX_FAILS = 10;
   let mdPollFails = 0;
@@ -529,9 +517,6 @@
     }
     busy = true;
     setGenBusy(true);
-    const mdBtn = $("#btnGenMd");
-    mdBtnOldLabel = mdBtn.querySelector(".btn-label").textContent;
-    mdBtn.querySelector(".btn-label").textContent = "⏳ 生成中…";
     $("#progressArea").classList.remove("hidden");
     $("#errorArea").classList.add("hidden");
     setProgress(4, "正在提交分章生成任务…");
@@ -615,8 +600,6 @@
     stopMdPolling();
     busy = false;
     setGenBusy(false);
-    const mdBtn = $("#btnGenMd");
-    if (mdBtnOldLabel) mdBtn.querySelector(".btn-label").textContent = mdBtnOldLabel;
     refreshGenButtons();
   }
 
@@ -928,11 +911,8 @@
     if (busy) return;
     busy = true;
     setGenBusy(true);
-    const dxBtn = $("#btnGenDocx");
     const abBtn = $("#btnAssemble");
-    const oldLabel = dxBtn.querySelector(".btn-label").textContent;
     const abOld = abBtn.textContent;
-    dxBtn.querySelector(".btn-label").textContent = "⏳ 合并生成中…";
     abBtn.textContent = "⏳ 合并生成中…";
     $("#progressArea").classList.remove("hidden");
     $("#errorArea").classList.add("hidden");
@@ -953,7 +933,6 @@
     } finally {
       busy = false;
       setGenBusy(false);
-      dxBtn.querySelector(".btn-label").textContent = oldLabel;
       abBtn.textContent = abOld;
       refreshGenButtons();
     }
@@ -973,34 +952,23 @@
       // 同步技能失败上报（P0-2）
       skillsFailed = j.skills_failed || [];
       skillsFailedMsgs = j.skills_failed_msgs || {};
-      const mdBtn = $("#btnGenMd");
-      const dxBtn = $("#btnGenDocx");
-      // 阶段1：未上传基础资料时禁用
-      mdBtn.disabled = !hasData || busy;
-      mdBtn.title = hasData ? "生成/重新生成 12 章分章 Markdown" : "请先上传基础资料";
-      // 大纲页「开始生成章节」与阶段1同口径（2026-12-02 新增）
+      // 大纲页「开始生成章节」：未上传基础资料时禁用（2026-12-02 新增）
       const startBtn = $("#btnStartGen");
       if (startBtn) {
         startBtn.disabled = !hasData || busy;
         startBtn.title = hasData ? "按以上大纲生成分章 Markdown" : "请先上传基础资料";
       }
-      // 阶段2：需 12 章分章就绪且缓存未失效
+      // 工作台标题条「汇总 Word 报告」：需 12 章分章就绪且缓存未失效
       const dxDisabled = busy || !hasData || stale || cnt < 12;
-      dxBtn.disabled = dxDisabled;
-      dxBtn.title = dxDisabled
-        ? (!hasData ? "请先上传基础资料"
-           : (stale ? "基础资料已更新，请先重新生成分章"
-              : "分章尚未全部生成（" + cnt + "/12），请先点击「分章 Markdown」"))
-        : "点击合并生成完整 DOCX 报告";
-      // 工作台标题条「汇总 Word 报告」与阶段2同口径
       const ab = $("#btnAssemble");
       if (ab) {
         ab.disabled = dxDisabled;
-        ab.title = dxBtn.title;
+        ab.title = dxDisabled
+          ? (!hasData ? "请先上传基础资料"
+             : (stale ? "基础资料已更新，请先重新生成分章"
+                : "分章尚未全部生成（" + cnt + "/12）"))
+          : "合并 12 章分章并生成完整 DOCX 报告";
       }
-      // 分章状态徽章
-      const badge = $("#chapterBadge");
-      if (badge) badge.textContent = cnt + "/12" + (stale ? " ⚠ 资料已更新" : "");
     } catch (e) { /* 忽略 */ }
     // 注意：此处不得调用自身——按钮状态为纯事件驱动刷新。
   }

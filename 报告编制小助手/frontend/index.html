@@ -266,13 +266,13 @@
         </div>
       </section>
 
-      <!-- ========== ③ 生成与汇总 ========== -->
+      <!-- ========== ③ 生成与汇总（2026-12-02：入口精简为「下一步：生成大纲」，分章生成经大纲页触发，汇总在工作台完成） ========== -->
       <section class="card">
         <div class="card-head">
           <span class="card-num">3</span>
           <div>
             <h2 class="card-title">生成与汇总</h2>
-            <p class="card-sub">可先生成章节检查，也可直接一键生成全部报告成果。</p>
+            <p class="card-sub">确认大纲框架后开始生成分章；分章完成后在文档工作台汇总导出报告。</p>
           </div>
         </div>
 
@@ -281,25 +281,6 @@
         </div>
         <div class="info-banner warn">
           <p>运行速度结果按附录 B 生成基础模型；缺少 B.4.9～B.4.11 或附录 C 输入时，报告保留"待补充/预核查"，不会伪造最终符合性结论。</p>
-        </div>
-
-        <div class="gen-row">
-          <div class="gen-card">
-            <h3>分章 Markdown <span class="badge" id="chapterBadge">0/12</span></h3>
-            <p>生成 12 个独立章节、一个总汇编，并打包下载。</p>
-            <button class="btn-gen md" id="btnGenMd" disabled title="请先上传基础资料">
-              <span class="btn-label">生成 MD 文件</span>
-              <span class="btn-sub">按章核查、便于人工修订</span>
-            </button>
-          </div>
-          <div class="gen-card">
-            <h3>完整评价报告</h3>
-            <p>一次生成 DOCX 报告、MD 总汇编及分章压缩包。</p>
-            <button class="btn-gen docx" id="btnGenDocx" disabled title="分章尚未生成，请先点击「分章 Markdown」">
-              <span class="btn-label">一键生成安全性评价报告</span>
-              <span class="btn-sub">DOCX + MD 汇总交付</span>
-            </button>
-          </div>
         </div>
 
         <div class="form-actions gen-actions">

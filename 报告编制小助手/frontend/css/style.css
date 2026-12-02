@@ -332,63 +332,7 @@ body {
   color: var(--warn-text);
 }
 
-/* ===== Gen cards (大按钮；Q5 定案：生成前态保留橙色作阶段区分) ===== */
-.gen-row {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 14px;
-  margin-top: 14px;
-}
-.gen-card {
-  background: #fafbfc;
-  border: 1px solid var(--border);
-  border-radius: 9px;
-  padding: 18px 20px;
-}
-.gen-card h3 { font-size: 15px; font-weight: 700; color: var(--text); }
-.gen-card p {
-  font-size: 13px; color: var(--text-2);
-  margin: 4px 0 14px; line-height: 1.6;
-}
-.btn-gen {
-  width: 100%;
-  border: none; border-radius: 8px;
-  padding: 14px 18px;
-  cursor: pointer;
-  color: #fff;
-  text-align: left;
-  display: flex; flex-direction: column; gap: 3px;
-  transition: transform .1s, box-shadow .15s, opacity .15s;
-  font-family: inherit;
-}
-.btn-gen .btn-label { font-size: 15px; font-weight: 700; }
-.btn-gen .btn-sub { font-size: 12px; opacity: .85; font-weight: 400; }
-.btn-gen.md {
-  background: linear-gradient(135deg, var(--primary) 0%, #4f83ff 100%);
-  box-shadow: 0 3px 10px rgba(47, 107, 255, .25);
-}
-.btn-gen.docx {
-  background: linear-gradient(135deg, #d96b3b 0%, #c25826 100%);
-  box-shadow: 0 3px 10px rgba(217, 107, 59, .25);
-}
-.btn-gen:hover:not(:disabled) {
-  transform: translateY(-1px);
-  box-shadow: 0 5px 14px rgba(20, 40, 60, .15);
-}
-.btn-gen:active { transform: translateY(0); }
-.btn-gen:disabled { opacity: .45; cursor: not-allowed; }
-.btn-gen.generating { opacity: .75; }
-.badge {
-  display: inline-block;
-  margin-left: 6px;
-  padding: 1px 8px;
-  border-radius: 10px;
-  background: #e8eef5;
-  color: #3a5a7d;
-  font-size: 12px;
-  font-weight: 600;
-  vertical-align: middle;
-}
+/* 2026-12-02：卡片③两个生成大按钮（gen-row/gen-card/btn-gen/badge）已随入口精简删除 */
 
 /* ===== Progress ===== */
 .progress-area { margin-top: 0; }
@@ -676,7 +620,7 @@ body {
 /* ===== Responsive（U6） ===== */
 @media (max-width: 900px) {
   .steps { grid-template-columns: repeat(2, 1fr); }
-  .form-row, .upload-row, .gen-row { grid-template-columns: 1fr; }
+  .form-row, .upload-row { grid-template-columns: 1fr; }
   .brand-tag { display: none; }
   .workspace { flex-direction: column; padding: 12px; gap: 12px; }
   .toc-panel {
