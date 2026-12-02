@@ -138,21 +138,18 @@
     }
   }
 
-  // 结果下载入口 → 工作台标题条按钮（替代原 resultArea 链接）
+  // 结果下载入口 → 工作台标题条按钮（替代原 resultArea 链接；
+  // 2026-12-02：「下载全文 MD」入口已移除，仅保留 Word 报告下载）
   function setResultLinks(st) {
     const enc = encodeURIComponent(pid);
-    const dlDocx = $("#dlDocxBar"), dlFull = $("#dlFullMdBar");
+    const dlDocx = $("#dlDocxBar");
     const docx = st.docx || (st.output || {}).docx;
     if (st.status === "done" && docx) {
       dlDocx.href = "/api/download/" + enc + "?kind=docx";
       dlDocx.textContent = "下载 Word 报告";
-      dlFull.href = "/api/download/" + enc + "?kind=full_md";
-      dlFull.textContent = "下载全文 MD";
     } else {
       dlDocx.href = "#";
       dlDocx.textContent = "完整 DOCX 请点「汇总 Word 报告」";
-      dlFull.href = "#";
-      dlFull.textContent = "全文 MD 合并后可下载";
     }
   }
 
