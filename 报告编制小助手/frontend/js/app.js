@@ -752,9 +752,11 @@
     const split = splitHeadings(content);
     const h = split.heads[idx];
     if (!h) return;
-    const blk = sectionBlock(split.lines, split.heads, idx);
-    // 可编辑正文 = 节标题行之后到节末尾（标题行不进编辑框，保护章/节结构）
-    const bodyMd = split.lines.slice(h.i + 1, blk.end).join("\n");
+    // 可编辑正文 = 本节自身范围（标题行不进编辑框，保护章/节结构）：
+    // 二级节只含概括性导语，其下三级子节内容归属子节自身独立编辑，
+    // 不再整块拉入父节编辑框（商耘模式，消除同一内容在两级重复，2026-12-04）
+    const ownEnd = sectionOwnEnd(split.lines, split.heads, idx);
+    const bodyMd = split.lines.slice(h.i + 1, ownEnd).join("\n");
     const bodyEl = document.querySelector('.sec-body[data-sec-idx="' + idx + '"]');
     if (!bodyEl) return;
     hideSelBar();
@@ -774,14 +776,7 @@
       closeSecEditor();
     });
     $("#secEditSave").addEventListener("click", saveSecEdit);
-    // 父节编辑框必然包含其子孙节原文（保存按 [标题行+1, blk.end) 整段回切）；
-    // 下方渲染区临时隐藏这些子孙块，消除「原文+渲染」双显，编辑器关闭时整体重渲染恢复（2026-12-04）
-    for (let q = idx + 1; q < split.heads.length && split.heads[q].i < blk.end; q++) {
-      const kid = document.getElementById("sec-" + no + "-" + q);
-      if (kid) kid.style.display = "none";
-      const kbd = document.querySelector('.sec-body[data-sec-idx="' + q + '"]');
-      if (kbd) kbd.style.display = "none";
-    }
+    // 子孙节不再拉入本编辑框，其渲染块保持原位可见、可独立点击编辑（2026-12-04）
     $("#secEditTa").focus();
   }
 
@@ -809,10 +804,11 @@
         body = bls.join("\n");
       }
     }
-    const blk = sectionBlock(split.lines, split.heads, idx);
+    // 回切范围与 editSection 载入范围一致：只替换本节自身正文，子孙节原文原样保留
+    const ownEnd = sectionOwnEnd(split.lines, split.heads, idx);
     const newLines = split.lines.slice(0, h.i + 1)
       .concat(body.replace(/\r\n?/g, "\n").split("\n"))
-      .concat(split.lines.slice(blk.end));
+      .concat(split.lines.slice(ownEnd));
     const newMd = newLines.join("\n");
     // 轻校验：表格行数变化提示（与 V85/汇总表联动的既有口径）
     const before = countTableRows(content);
@@ -868,6 +864,14 @@
       if (heads[q].level <= h.level) { end = heads[q].i; break; }
     }
     return { start: h.i, end: end };
+  }
+
+  function sectionOwnEnd(lines, heads, k) {
+    // 本节「自身正文」结束行 [标题行+1, ownEnd)：块内第一个更深层级标题（即子节
+    // 标题行）即截断；无子节时等于 sectionBlock().end。节内联编辑/保存均用此范围，
+    // 保证父节编辑框不混入子节内容（2026-12-04 对齐商耘模式）
+    const blk = sectionBlock(lines, heads, k);
+    return (k + 1 < heads.length && heads[k + 1].i < blk.end) ? heads[k + 1].i : blk.end;
   }
 
   function spliceSection(oldMd, freshMd, secId) {
