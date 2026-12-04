@@ -33,7 +33,7 @@ def sync_backend():
         shutil.rmtree(BACKEND_DST)
     shutil.copytree(
         BACKEND_SRC, BACKEND_DST,
-        ignore=shutil.ignore_patterns(*SKIP_DIRS))
+        ignore=shutil.ignore_patterns(*SKIP_DIRS, ".env"))  # .env 含密钥，禁止进 pwa（会被离线 zip 打包）
     return sum(len(fs) for _, _, fs in os.walk(BACKEND_DST))
 
 

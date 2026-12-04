@@ -7,6 +7,7 @@ import json
 import os
 import sys
 import threading
+import time
 import traceback
 import zipfile
 
@@ -20,6 +21,7 @@ import uvicorn
 
 from config import FRONTEND_DIR, HOST, PORT
 import storage
+import ai_edit
 from engine import data_model, chapters
 from engine.calcs import run_v85
 from generator import md_gen, docx_gen
@@ -109,6 +111,13 @@ def project_status(pid: str = Path(..., pattern=_PID_PATTERN)):
         "upload_version": upver,
         "progress": meta.get("progress", ""),
         "progress_ratio": meta.get("progress_ratio", 0),
+        # 会话续用：前端载入历史会话时回填表单（增量字段，旧会话无 form → {}）
+        "form": meta.get("form") or {},
+        # 技能失败章上报（P0-2，增量字段）：分章/单章流程写 meta 顶层；
+        # 整本流程回退读 output（旧会话两处皆无 → 空值，不报错）
+        "skills_failed": meta.get("skills_failed",
+                                  (meta.get("output") or {}).get("skills_failed", [])),
+        "skills_failed_msgs": meta.get("skills_failed_msgs", {}),
     }
 
 
@@ -155,6 +164,32 @@ def _run_parse(pid):
             summary[key] = len(summary[key])
     storage.set_meta(pid, parse=summary)
     return summary
+
+
+# ---------------- 删除已上传文件（误传/不再需要） ----------------
+@app.post("/api/delete_upload")
+def delete_upload(pid: str = Form(..., pattern=_PID_PATTERN), filename: str = Form(...)):
+    """删除单个已上传文件：storage.delete_upload 同步移除磁盘文件与 meta 记录，
+    upload_version++ 使分章缓存失效（与上传同机制，生成按钮态由前端事件驱动刷新）。
+    data 类文件删除后重新解析基础数据（与上传流程对称）。
+    删除失败（文件被占用等）时 meta 未写回，原文件保持不变，返回明确错误。"""
+    try:
+        entry, err = storage.delete_upload(pid, filename)
+    except OSError:
+        return JSONResponse({"error": "文件无法删除（可能被其他程序打开占用），「%s」已保留" % filename},
+                            status_code=500)
+    if err:
+        return JSONResponse({"error": err}, status_code=404)
+    parse_result = None
+    parse_error = None
+    if entry.get("category") == "data":
+        try:
+            parse_result = _run_parse(pid)
+        except Exception:
+            parse_error = traceback.format_exc(limit=3)
+            traceback.print_exc()
+    return {"deleted": filename, "category": entry.get("category"),
+            "parse": parse_result, "parse_error": parse_error}
 
 
 def _prepare_context(pid, form):
@@ -352,12 +387,24 @@ def generate(pid: str = Form(..., pattern=_PID_PATTERN), form_json: str = Form("
 
 
 # ---------------- 两阶段生成：分章 Markdown（阶段1） ----------------
+# 分章生成任务化（P0-1 2026-11-30）：改为后台线程执行，HTTP 请求立即返回
+# {"status":"started"}，前端改为轮询 GET /api/project/{pid} 消费已有的
+# progress/progress_ratio 字段驱动进度条。
+# _GENERATING_PIDS 记录正在后台生成分章的 pid，防止同一 pid 重复提交
+# （重复提交返回 409 busy）。
+_GENERATING_PIDS = set()
+_GENERATING_PIDS_GUARD = threading.Lock()
+
+
 @app.post("/api/generate_chapters")
 def generate_chapters(pid: str = Form(..., pattern=_PID_PATTERN), form_json: str = Form("{}"),
                             force: bool = Form(False)):
     """阶段1：仅生成 12 章分章 md + MDSS 校验，不合并、不生成 DOCX。
 
-    缓存命中（12 章均已生成且基础资料未变、未强制）→ 直接返回 already_ready，不重算。
+    P0-1 任务化：请求立即返回 {"status":"started"}，实际生成在后台线程执行，
+    进度通过 GET /api/project/{pid} 的 progress/progress_ratio 轮询获取。
+    缓存命中（12 章均已生成且基础资料未变、未强制）→ 仍同步返回 already_ready，不重算。
+    同一 pid 已有后台任务 → 409 busy。
     """
     meta = storage.get_meta(pid)
     if not meta:
@@ -373,46 +420,236 @@ def generate_chapters(pid: str = Form(..., pattern=_PID_PATTERN), form_json: str
     if not storage.list_uploads(pid, "data"):
         return JSONResponse({"error": "未上传基础资料，无法生成分章"}, status_code=400)
 
-    def progress(msg, ratio=0.5):
-        storage.set_meta(pid, progress=msg, progress_ratio=ratio)
+    # 缓存命中检查（同步快速返回，不启动后台任务）
+    ready, stale, upver = storage.get_chapters_ready(pid)
+    if not force and not stale and ready and all(v.get("ok") for v in ready.values()):
+        return {"status": "already_ready",
+                "chapters": [{"no": int(k), "title": ready[k].get("title", ""),
+                              "file": os.path.basename(ready[k]["path"])}
+                             for k in sorted(ready, key=int)]}
 
-    # 并发保护：同 /api/generate，避免并行写 md/ 相互覆盖
+    # 防重复提交：登记与检查原子完成，避免并发请求双双通过
+    with _GENERATING_PIDS_GUARD:
+        if pid in _GENERATING_PIDS:
+            return JSONResponse({"status": "busy",
+                                 "error": "该项目正在生成分章，请等待当前任务完成"},
+                                status_code=409)
+        _GENERATING_PIDS.add(pid)
+
+    # 后台线程执行生成主体；请求立即返回（旧同步语义不再阻塞等待完成）
+    threading.Thread(target=_generate_chapters_task, args=(pid, form),
+                     name="gen-chapters-%s" % pid, daemon=True).start()
+    return {"status": "started", "progress": "任务已提交", "progress_ratio": 0}
+
+
+def _generate_chapters_task(pid, form):
+    """分章生成后台线程主体（P0-1 任务化，逻辑与原同步实现一致）。
+
+    - 沿用按 pid 的互斥锁，避免与一键生成/完整报告并发写 md/ 导致产物损坏
+    - 成败均把终态落盘（chapters_ready / error），前端靠轮询感知
+    - 结束时从 _GENERATING_PIDS 撤销登记并释放锁
+    """
+    lock = _gen_lock(pid)
+    try:
+        if not lock.acquire(blocking=False):
+            # 与一键生成/完整报告撞车：置 error 终态，避免前端轮询永不停止
+            storage.set_meta(pid, status="error",
+                             progress="已有其他生成任务在进行，本次分章生成未启动")
+            return
+
+        def progress(msg, ratio=0.5):
+            storage.set_meta(pid, progress=msg, progress_ratio=ratio)
+
+        try:
+            storage.set_meta(pid, status="generating")
+            progress("解析基础资料…", 0.15)
+            files, data, v85_result, root, md_dir, out_dir, skill_dir = _prepare_context(pid, form)
+            progress("逐章生成 md（调用分章技能）…", 0.6)
+            ch_results = chapters.generate_all(
+                data.get("project_name", ""), data, form, v85_result, md_dir,
+                progress, files=files, skill_work_dir=skill_dir)
+            ready = storage.set_chapters_ready(pid, ch_results)
+            # 顶层技能上报（P0-2）：供 /api/project/{pid} 轮询时给失败章红色高亮
+            # 并展示原因；口径同 /api/generate（仅 5~11 章）
+            skill_failed = [c["no"] for c in ch_results
+                            if c["no"] in (5, 6, 7, 8, 9, 10, 11) and not c.get("skill")]
+            skill_failed_msgs = {
+                c["no"]: c.get("error") or "技能执行失败"
+                for c in ch_results
+                if c["no"] in (5, 6, 7, 8, 9, 10, 11) and not c.get("skill")
+            }
+            project_name = form.get("project_name") or data.get("project_name") or "公路项目"
+            storage.set_meta(pid, status="chapters_ready", project_name=project_name, form=form,
+                             v85_ok=v85_result.get("ok"), v85_error=v85_result.get("error"),
+                             progress="分章生成完成", progress_ratio=1.0,
+                             skills_failed=skill_failed, skills_failed_msgs=skill_failed_msgs)
+        except Exception:
+            traceback.print_exc()
+            storage.set_meta(pid, status="error", progress="分章生成失败")
+    finally:
+        lock.release()
+        with _GENERATING_PIDS_GUARD:
+            _GENERATING_PIDS.discard(pid)
+
+
+def _recover_interrupted_generations():
+    """启动恢复（P0-1）：服务被强杀/崩溃重启后，后台线程已不存在，但会话 meta
+    可能永远停留在 status=generating，前端轮询将永久等待（强杀后卡死）。
+    启动时扫描全部会话，把 generating 改为 error，progress 标注「上次生成中断」。"""
+    data_dir = storage.DATA_DIR
+    if not os.path.isdir(data_dir):
+        return
+    for name in os.listdir(data_dir):
+        meta = storage.get_meta(name)
+        if meta and meta.get("status") == "generating":
+            storage.set_meta(name, status="error",
+                             progress="上次生成中断（服务重启），请重新生成",
+                             progress_ratio=0)
+            print("[启动恢复] 会话 %s 上次生成中断，已标记为 error" % name)
+
+
+# ---------------- 单章重生成（P0-2 2026-11-30） ----------------
+@app.post("/api/generate_chapter")
+def generate_chapter(pid: str = Form(..., pattern=_PID_PATTERN), no: int = Form(...),
+                     form_json: str = Form("{}")):
+    """单章重生成（内置引擎口径）：复用 _prepare_context 取上下文（表单优先合并
+    逻辑与整本生成完全一致），调用 GEN_MAP[no] 重新生成该章 md 并写回 md/ 目录，
+    仅更新 chapters_ready 中该章条目（其余章缓存与 chapters_version 均不动）。
+
+    说明：分章技能脚本的单章调用（skills_runner 单章入口）为后续 P1，本次不做，
+    本接口一律走内置生成器（即 generate_all 中技能失败时的回退口径），
+    重生成章的 skill 标记相应置 False。
+    """
+    meta = storage.get_meta(pid)
+    if not meta:
+        return JSONResponse({"error": "项目会话不存在"}, status_code=404)
+    if no < 1 or no > 12:
+        return JSONResponse({"error": "章号超出范围（仅支持 1~12 章）"}, status_code=400)
+    try:
+        form = json.loads(form_json)
+    except json.JSONDecodeError:
+        return JSONResponse({"error": "表单数据格式错误"}, status_code=400)
+    if not form:
+        form = meta.get("form") or {}
+    ready, stale, upver = storage.get_chapters_ready(pid)
+    if not ready.get(str(no), {}).get("ok"):
+        return JSONResponse({"error": "第%d章尚未生成分章，请先点击「分章 Markdown」" % no},
+                            status_code=400)
+
+    # 并发保护：同 /api/generate，避免与整本/分章生成并行写 md/
     lock = _gen_lock(pid)
     if not lock.acquire(blocking=False):
         return JSONResponse({"error": "该项目正在生成中，请等待当前任务完成后再试"},
                             status_code=409)
     try:
-        # 缓存命中检查
-        ready, stale, upver = storage.get_chapters_ready(pid)
-        if not force and not stale and ready and all(v.get("ok") for v in ready.values()):
-            return {"status": "already_ready",
-                    "chapters": [{"no": int(k), "title": ready[k].get("title", ""),
-                                  "file": os.path.basename(ready[k]["path"])}
-                                 for k in sorted(ready, key=int)]}
-
-        storage.set_meta(pid, status="generating")
-        progress("解析基础资料…", 0.15)
+        # 上下文与整本生成完全一致（表单优先合并 + V85）
         files, data, v85_result, root, md_dir, out_dir, skill_dir = _prepare_context(pid, form)
-        progress("逐章生成 md（调用分章技能）…", 0.6)
-        ch_results = chapters.generate_all(
-            data.get("project_name", ""), data, form, v85_result, md_dir,
-            progress, files=files, skill_work_dir=skill_dir)
-        ready = storage.set_chapters_ready(pid, ch_results)
-        project_name = form.get("project_name") or data.get("project_name") or "公路项目"
-        storage.set_meta(pid, status="chapters_ready", project_name=project_name, form=form,
-                         v85_ok=v85_result.get("ok"), v85_error=v85_result.get("error"),
-                         progress="分章生成完成", progress_ratio=1.0)
-        return {"status": "chapters_ready",
-                "chapters": [{"no": int(k), "title": ready[k].get("title", ""),
-                              "file": os.path.basename(ready[k]["path"])}
-                             for k in sorted(ready, key=int)]}
+        ch = next(c for c in chapters.CHAPTERS if c["no"] == no)
+        gen = chapters.GEN_MAP[no]
+        # 分支写法与 generate_all 一致：12 章多 out_md_dir，4/6/11 章带 v85_result
+        if no == 12:
+            md = gen(data, form, v85_result, md_dir)
+        elif no in (4, 6, 11):
+            md = gen(data, form, v85_result)
+        else:
+            md = gen(data, form)
+        path = os.path.join(md_dir, ch["file"])
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(chapters.number_headings(no, md))
+        # 仅更新 chapters_ready 中该章条目，其余章缓存不动（不改 chapters_version，
+        # 不影响 stale 判定）
+        ready[str(no)] = {
+            "ok": True, "path": path, "size": os.path.getsize(path),
+            "title": ch["title"], "skill": False,
+            "gen_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        }
+        storage.set_meta(pid, chapters_ready=ready)
+        # 同步顶层技能上报字段（前端失败章高亮数据源）；口径同 /api/generate：
+        # 仅 5~11 章上报。单章重生成走内置引擎，视为"未调用技能"并注明原因。
+        if no in (5, 6, 7, 8, 9, 10, 11):
+            failed = set(meta.get("skills_failed")
+                         or (meta.get("output") or {}).get("skills_failed") or [])
+            msgs = dict(meta.get("skills_failed_msgs") or {})
+            failed.add(no)
+            msgs[str(no)] = "内置引擎重新生成（分章技能单章调用为后续 P1，暂未接入）"
+            storage.set_meta(pid, skills_failed=sorted(failed), skills_failed_msgs=msgs)
+        return {"status": "ok", "no": no, "file": ch["file"],
+                "title": ch["title"], "v85_ok": v85_result.get("ok")}
     except Exception:
         traceback.print_exc()
-        storage.set_meta(pid, status="error", progress="分章生成失败")
-        return JSONResponse({"error": "分章生成失败：%s" % traceback.format_exc(limit=3)},
+        return JSONResponse({"error": "第%d章重新生成失败：%s" % (no, traceback.format_exc(limit=3))},
                             status_code=500)
     finally:
         lock.release()
+
+
+# ---------------- 章节在线编辑（P0-3 2026-11-30） ----------------
+@app.get("/api/chapter/{pid}")
+def read_chapter(pid: str = Path(..., pattern=_PID_PATTERN), no: int = 0):
+    """读取单章 md 内容供在线编辑（章节文件是唯一真相源，直接读盘）。"""
+    meta = storage.get_meta(pid)
+    if not meta:
+        return JSONResponse({"error": "项目会话不存在"}, status_code=404)
+    if no < 1 or no > 12:
+        return JSONResponse({"error": "章号超出范围（仅支持 1~12 章）"}, status_code=400)
+    ready, stale, _ = storage.get_chapters_ready(pid)
+    entry = ready.get(str(no))
+    if not entry or not entry.get("ok"):
+        return JSONResponse({"error": "第%d章尚未生成分章，无法编辑" % no}, status_code=400)
+    path = entry["path"]
+    if not os.path.exists(path):
+        return JSONResponse({"error": "章节文件不存在"}, status_code=404)
+    with open(path, encoding="utf-8") as f:
+        content = f.read()
+    return {"no": no, "title": entry.get("title", ""), "content": content,
+            "edited": bool(entry.get("edited")), "skill": bool(entry.get("skill"))}
+
+
+@app.post("/api/save_chapter")
+def save_chapter(pid: str = Form(..., pattern=_PID_PATTERN), no: int = Form(...),
+                 content: str = Form(...)):
+    """保存单章编辑内容：写回 md 文件（utf-8），chapters_ready[no].edited=True。
+
+    导出联动：assemble_docx 本就直接读 md 文件，写回即生效，无需额外处理。
+    边界红线：不得修改 upload_version（编辑不触发 stale，缓存机制保持），
+    故仅更新 chapters_ready 该章条目，chapters_version 同样不动。
+    """
+    meta = storage.get_meta(pid)
+    if not meta:
+        return JSONResponse({"error": "项目会话不存在"}, status_code=404)
+    if no < 1 or no > 12:
+        return JSONResponse({"error": "章号超出范围（仅支持 1~12 章）"}, status_code=400)
+    ready, stale, _ = storage.get_chapters_ready(pid)
+    entry = ready.get(str(no))
+    if not entry or not entry.get("ok"):
+        return JSONResponse({"error": "第%d章尚未生成分章，无法保存" % no}, status_code=400)
+    path = entry["path"]
+    if not os.path.exists(path):
+        return JSONResponse({"error": "章节文件不存在"}, status_code=404)
+    # 换行规范化（2026-11-30 修）：浏览器 multipart 提交会把 textarea 的 LF 规范化
+    # 为 CRLF，而 Windows 文本模式写入再把每个 \n 写成 \r\n → 磁盘出现 \r\r\n、
+    # 文本模式读回时换行翻倍（每次浏览器保存 md 空行翻倍，并带进导出的 docx）。
+    # 统一归一为 LF 后再写（磁盘与其他生成器一致，仍由文本模式落为 CRLF）。
+    content = content.replace("\r\n", "\n").replace("\r", "\n")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(content)
+    entry["edited"] = True
+    storage.set_meta(pid, chapters_ready=ready)
+    return {"status": "ok", "no": no, "file": os.path.basename(path)}
+
+
+# ---------------- 「选择正文」AI 重写/扩写/缩写（2026-12-03） ----------------
+@app.post("/api/ai_text")
+def api_ai_text(mode: str = Form(...), text: str = Form(...)):
+    """对选中正文做 AI 处理（rewrite/expand/condense），只返回结果文本不落盘。
+
+    写回由前端预览确认后走既有 save_chapter，与本接口解耦。
+    模型配置见 backend/ai_edit.py（.env：AI_BASE_URL/AI_API_KEY/AI_MODEL）。
+    """
+    ok, msg = ai_edit.ai_text(mode, text)
+    if not ok:
+        return JSONResponse({"error": msg}, status_code=400)
+    return {"status": "ok", "text": msg}
 
 
 # ---------------- 两阶段生成：完整报告（阶段2：合并 + DOCX） ----------------
@@ -581,6 +818,8 @@ def download(pid: str = Path(..., pattern=_PID_PATTERN), kind: str = "docx", cha
 
 
 if __name__ == "__main__":
+    # 启动恢复（P0-1）：把上次强杀/崩溃遗留的 generating 会话标记为 error
+    _recover_interrupted_generations()
     print("=" * 60)
     print("  公路项目安全性评价报告编制小助手")
     print("  服务地址: http://%s:%d" % (HOST, PORT))

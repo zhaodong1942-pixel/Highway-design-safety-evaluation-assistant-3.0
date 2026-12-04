@@ -1,0 +1,9 @@
+# Python 运行产物
+__pycache__/
+*.pyc
+
+# AI 服务密钥（见 backend/.env.example，勿入库）
+backend/.env
+
+# 构建同步保险：PWA 副本内禁止出现密钥文件
+pwa/py/backend/.env
