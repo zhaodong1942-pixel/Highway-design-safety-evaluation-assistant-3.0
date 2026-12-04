@@ -83,6 +83,28 @@ def save_upload(pid, category, filename, content: bytes):
     return dest
 
 
+def delete_upload(pid, filename):
+    """删除单个上传文件：磁盘与 meta.files 同步移除，upload_version++（使分章缓存失效，与 save_upload 同机制）。
+
+    filename 必须与 meta.files 的键完全一致（键即保存时的 basename，按键精确查找，天然防路径穿越/误删他文件）。
+    返回 (entry, error)：先删磁盘文件再写 meta，磁盘删除失败时抛 OSError 由调用方处理（meta 保持原样）。"""
+    with _META_LOCK:
+        meta = get_meta(pid)
+        if not meta:
+            return None, "项目会话不存在"
+        files = meta.get("files", {})
+        entry = files.get(filename)
+        if not entry:
+            return None, "文件不存在（可能已被删除，请刷新页面）"
+        path = entry.get("path")
+        if path and os.path.exists(path):
+            os.remove(path)
+        files.pop(filename)
+        meta["upload_version"] = meta.get("upload_version", 0) + 1
+        _save_meta(project_root(pid), meta)
+        return entry, None
+
+
 def upload_dir(pid, category):
     sub = UPLOAD_SUBDIRS.get(category, "data")
     return os.path.join(project_root(pid), "uploads", sub)

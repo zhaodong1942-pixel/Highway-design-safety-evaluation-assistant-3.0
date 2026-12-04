@@ -317,14 +317,48 @@
         ul.innerHTML = "";
         names.forEach((n) => {
           const li = document.createElement("li");
-          li.textContent = n;
           li.title = n;
+          const name = document.createElement("span");
+          name.className = "fname";
+          name.textContent = n;
+          const del = document.createElement("button");
+          del.type = "button";
+          del.className = "file-del";
+          del.textContent = "✕";
+          del.title = "删除该文件";
+          // 逐文件绑定各自的文件名与按钮，点击只作用于本文件
+          del.addEventListener("click", () => deleteUploadFile(n, del));
+          li.appendChild(name);
+          li.appendChild(del);
           ul.appendChild(li);
         });
       }
       // 上传/删除文件后同步刷新生成按钮可用性（事件驱动，不做轮询）
       refreshGenButtons();
     } catch (e) { /* 忽略 */ }
+  }
+
+  // 删除误传/不再需要的已上传文件：确认后调后端；
+  // 请求期间按钮置灰显示加载态，失败时恢复按钮并明确提示（原文件未被删除）；
+  // 成功后整体刷新汇总（列表/各分类卡计数/生成按钮可用性均由服务端状态重算）
+  async function deleteUploadFile(filename, btn) {
+    if (btn.disabled) return;
+    if (!confirm("确定删除文件「" + filename + "」吗？\n删除后如仍需要，请重新上传。")) return;
+    btn.disabled = true;
+    btn.textContent = "⏳";
+    const fd = new FormData();
+    fd.append("pid", pid);
+    fd.append("filename", filename);
+    try {
+      const r = await fetch("/api/delete_upload", { method: "POST", body: fd });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j.error || "HTTP " + r.status);
+      await refreshUploadSummary();
+    } catch (e) {
+      alert("删除失败：" + e.message + "\n\n文件「" + filename + "」未被删除。");
+      btn.disabled = false;
+      btn.textContent = "✕";
+    }
   }
 
   // ============ 表单 ============
@@ -470,6 +504,13 @@
       }
       const body = e.target.closest(".sec-body[data-sec-idx]");
       if (body && !busy && paperNo) {
+        // 内联编辑器自身（文本框/取消/保存按钮）的点击不回灌容器监听：
+        // 否则「取消」重渲染后事件仍沿脱离链命中旧 sec-body，编辑器被立即重开（2026-12-04 修复）
+        if (e.target.closest(".sec-edit-actions") || e.target.id === "secEditTa") return;
+        // 拖选出文字（选区未收起）→ 交给「选择正文」浮层，不触发内联编辑；
+        // 单击（无选区）仍进入本节编辑，原有行为不变（2026-12-03）
+        const s = window.getSelection();
+        if (s && !s.isCollapsed && String(s).trim()) return;
         const idx = Number(body.dataset.secIdx);
         if (idx >= 0) editSection(paperNo, idx);
       }
@@ -617,6 +658,19 @@
     }));
     const cnt = Object.values(ready).filter((v) => v && v.ok).length;
     wsAvailable = cnt > 0;
+    // 后台分章任务进行中即恢复进度与轮询（2026-12-04 由 restoreSession 上移至此）：
+    // P0-1 任务化后轮询是页面级一次性链路，刷新/响应丢失/切页等任一中断都会让视图
+    // 永久停在旧快照（表现为"一直停在待生成"）。收口到状态应用点：载入、打开大纲、
+    // 进入工作台等任何取到项目状态的路径，只要 status=generating 就恢复进度条与 1s
+    // 轮询，完成/失败由 pollMdProgress 统一收尾（mdTaskDone 解除 busy 并进工作台）。
+    if (st.status === "generating") {
+      busy = true;
+      setGenBusy(true);
+      $("#progressArea").classList.remove("hidden");
+      setProgress(Math.round((st.progress_ratio || 0) * 100),
+                  st.progress || "后台生成任务进行中…");
+      startMdPolling();
+    }
     renderTocTree();
     $("#btnEnterWs").classList.toggle("hidden", view === "workspace" || !wsAvailable);
     return cnt;
@@ -689,7 +743,10 @@
 
   function editSection(no, idx) {
     if (secEditNo === no && secEditIdx === idx) return; // 已在该节编辑中
+    const switching = secEditIdx >= 0;
     if (!confirmDiscardSecEdit()) return;
+    // 切换节时先整体重渲染：清掉旧 textarea（否则双编辑框残留），并恢复旧父节编辑时隐藏的子孙块
+    if (switching) closeSecEditor();
     const content = contentCache[no];
     if (content === undefined) return;
     const split = splitHeadings(content);
@@ -700,6 +757,7 @@
     const bodyMd = split.lines.slice(h.i + 1, blk.end).join("\n");
     const bodyEl = document.querySelector('.sec-body[data-sec-idx="' + idx + '"]');
     if (!bodyEl) return;
+    hideSelBar();
     secEditNo = no;
     secEditIdx = idx;
     secEditOriginal = bodyMd;
@@ -716,17 +774,41 @@
       closeSecEditor();
     });
     $("#secEditSave").addEventListener("click", saveSecEdit);
+    // 父节编辑框必然包含其子孙节原文（保存按 [标题行+1, blk.end) 整段回切）；
+    // 下方渲染区临时隐藏这些子孙块，消除「原文+渲染」双显，编辑器关闭时整体重渲染恢复（2026-12-04）
+    for (let q = idx + 1; q < split.heads.length && split.heads[q].i < blk.end; q++) {
+      const kid = document.getElementById("sec-" + no + "-" + q);
+      if (kid) kid.style.display = "none";
+      const kbd = document.querySelector('.sec-body[data-sec-idx="' + q + '"]');
+      if (kbd) kbd.style.display = "none";
+    }
     $("#secEditTa").focus();
   }
 
   async function saveSecEdit() {
     const no = secEditNo, idx = secEditIdx;
     if (!no || idx < 0) return;
-    const body = $("#secEditTa").value;
+    let body = $("#secEditTa").value;
     const content = contentCache[no];
     const split = splitHeadings(content);
     const h = split.heads[idx];
     if (!h) return;
+    // 防重复护栏：手动粘贴常把标题行（含编号/###）带入正文首行，保存后会渲染成
+    // 重复标题与多余目录节点。命中条件=该行归一化标题与本节或本章任一节标题相同
+    // （只撞标题不算——「1.1 概述」下含「1.1.1 概述」小节属正常结构）（2026-12-04）
+    const normTitle = (s) => s.replace(/^(?:\d+(?:\.\d+)*|[（(][一二三四五六七八九十百]+[)）])[.、．]?\s*/, "").trim();
+    const bls = body.split("\n");
+    const fi = bls.findIndex((l) => l.trim());
+    const fm = fi >= 0 ? bls[fi].trim().match(/^#{1,6}\s+(.+)$/) : null;
+    if (fm) {
+      const t = normTitle(fm[1]);
+      if (t && (normTitle(h.text) === t ||
+                split.heads.some((x) => x !== h && normTitle(x.text) === t))) {
+        if (!confirm("正文首行与本章已有节标题重复，去掉该行再保存？")) return;
+        bls.splice(fi, 1);
+        body = bls.join("\n");
+      }
+    }
     const blk = sectionBlock(split.lines, split.heads, idx);
     const newLines = split.lines.slice(0, h.i + 1)
       .concat(body.replace(/\r\n?/g, "\n").split("\n"))
@@ -1177,6 +1259,7 @@
 
   function enterPaperEdit() {
     if (!editorNo) return;
+    hideSelBar();
     paperEditMode = true;
     $("#paperPreview").classList.add("hidden");
     $("#paperEditWrap").classList.remove("hidden");
@@ -1242,20 +1325,26 @@
     }
   }
 
-  // ---- 轻量 Markdown 渲染（预览态；标题层级/段落/表格/列表/粗体/分隔线） ----
+  // ---- 轻量 Markdown 渲染（预览态；标题层级/段落/表格/列表/粗体/斜体/下划线/分隔线） ----
   function renderPreview(no, md) {
+    hideSelBar(); // 重渲染会使旧选区/坐标失效
     $("#paperPreview").innerHTML = renderMd(no, md);
   }
 
   function renderMd(no, md) {
-    const escInline = (s) => esc(s).replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>");
+    // 行内标记渲染（2026-12-03 扩展斜体/下划线，供「选择正文」B/I/U 写回后回显；
+    // 顺序：粗体先吃 **…**，剩余单星号才配成 *斜体*；<u> 已被 esc 转义为实体，再还原）
+    const escInline = (s) => esc(s)
+      .replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>")
+      .replace(/\*([^*\n]+)\*/g, "<i>$1</i>")
+      .replace(/&lt;u&gt;([\s\S]*?)&lt;\/u&gt;/g, "<u>$1</u>");
     const lines = String(md).replace(/\r\n?/g, "\n").split("\n");
     let out = "";             // 最终 HTML
     let bodyBuf = "";         // 当前节的正文缓冲
     let curSec = -1;          // 当前节序号（-1 = 章标题前/无节）
-    let para = [];
+    let para = [];            // 段落行缓冲：[{t, line}]（line=md 行号，供选择正文回映射）
     let list = null;          // "ul" | "ol" | null
-    let rows = [];            // 表格行缓冲
+    let rows = [];            // 表格行缓冲：{t, line}
     let firstHeading = true;  // 第一个标题行 = 章标题（深色，无锚点）
     let secIdx = 0;           // 节序号（锚点 id 与 ensureSections 一致）
     let secTop = 0, secSub = 0; // 展示编号计数：节序 / 当前节下小节序
@@ -1295,9 +1384,13 @@
       bodyBuf = "";
     };
 
+    // data-l0/data-l1/data-c 记录块对应的 md 行号与表格列号：
+    // 「选择正文」浮层据此把选区回映射到 Markdown 源文（2026-12-03）
     const flushPara = () => {
       if (para.length) {
-        bodyBuf += "<p>" + escInline(para.join(" ")) + "</p>";
+        bodyBuf += '<p data-l0="' + para[0].line + '" data-l1="'
+          + para[para.length - 1].line + '">'
+          + escInline(para.map((x) => x.t).join(" ")) + "</p>";
         para = [];
       }
     };
@@ -1309,11 +1402,14 @@
       let t = "<table>";
       let headDone = false;
       rows.forEach((r) => {
-        if (/^[|\s:\-]+$/.test(r)) return; // 分隔行
-        const cells = r.replace(/^\|/, "").replace(/\|$/, "")
-          .split("|").map((s) => escInline(s.trim()));
-        t += "<tr>" + cells.map((c) =>
-          (headDone ? "<td>" : "<th>") + c + (headDone ? "</td>" : "</th>")).join("") + "</tr>";
+        if (/^[|\s:\-]+$/.test(r.t)) return; // 分隔行
+        const cells = r.t.replace(/^\|/, "").replace(/\|$/, "")
+          .split("|").map((s) => s.trim());
+        t += "<tr>" + cells.map((c, ci) => {
+          const tag = headDone ? "td" : "th";
+          return "<" + tag + ' data-l0="' + r.line + '" data-c="' + ci + '">'
+            + escInline(c) + "</" + tag + ">";
+        }).join("") + "</tr>";
         headDone = true;
       });
       bodyBuf += t + "</table>";
@@ -1323,7 +1419,7 @@
     for (let li = 0; li < lines.length; li++) {
       const raw = lines[li];
       const t = raw.trim();
-      if (t.startsWith("|")) { flushPara(); flushList(); rows.push(t); continue; }
+      if (t.startsWith("|")) { flushPara(); flushList(); rows.push({ t, line: li }); continue; }
       flushTable();
       if (!t) { flushPara(); flushList(); continue; }
       let m;
@@ -1366,17 +1462,17 @@
       if ((m = t.match(/^[-*]\s+(.*)$/))) {
         flushPara();
         if (list !== "ul") { flushList(); bodyBuf += "<ul>"; list = "ul"; }
-        bodyBuf += "<li>" + escInline(m[1]) + "</li>";
+        bodyBuf += '<li data-l0="' + li + '">' + escInline(m[1]) + "</li>";
         continue;
       }
       if ((m = t.match(/^\d+\.\s+(.*)$/))) {
         flushPara();
         if (list !== "ol") { flushList(); bodyBuf += "<ol>"; list = "ol"; }
-        bodyBuf += "<li>" + escInline(m[1]) + "</li>";
+        bodyBuf += '<li data-l0="' + li + '">' + escInline(m[1]) + "</li>";
         continue;
       }
       flushList();
-      para.push(t);
+      para.push({ t, line: li });
     }
     flushPara(); flushList(); flushTable();
     closeSec();
@@ -1449,6 +1545,516 @@
     } catch (e) {
       alert("保存失败：" + e.message);
     }
+  }
+
+  // ============ 选择正文悬浮操作条（2026-12-03 新增，对齐商鞍AI「选择正文」） ============
+  // 预览态纸面正文或编辑态 textarea 中选中文字 → 选区上方浮出操作条。
+  // B/I/U 真实写回 Markdown（粗 **、斜 *…*、下划线 <u>…</u>；对已格式化选区再点 = 取消）。
+  // 预览态：写回后走既有 save_chapter 立即保存（与节编辑保存同口径，不影响原保存流程）；
+  // textarea 态：只改编辑框内容并派发 input 走原脏检查，保存仍用原「保存本章/保存本节」。
+  // 重写/扩写/缩写/转表格/转流程图为 AI 动作占位（后端无接口，HTML 里禁用）。
+  const SEL_FMT = {
+    b: { open: "**", close: "**" },
+    i: { open: "*", close: "*" },
+    u: { open: "<u>", close: "</u>" },
+  };
+  let selTarget = null; // {kind:"pv", no, block} | {kind:"ta", ta}
+
+  function hideSelBar() {
+    selTarget = null;
+    const bar = $("#selBar");
+    if (bar) bar.classList.add("hidden");
+  }
+
+  // 定位于选区 rect 上方居中；上方放不下翻到下方；左右夹到视口内（移动端不溢出）
+  function placeSelBar(rect) {
+    const bar = $("#selBar");
+    bar.classList.remove("hidden");
+    const bw = bar.offsetWidth;
+    const bh = bar.offsetHeight;
+    const vw = document.documentElement.clientWidth;
+    const vh = window.innerHeight;
+    let left = rect.left + rect.width / 2 - bw / 2;
+    left = Math.max(8, Math.min(left, Math.max(8, vw - bw - 8)));
+    let top = rect.top - bh - 8;
+    if (top < 8) top = rect.bottom + 8; // 上方放不下 → 翻到选区下方
+    // 最终夹取：无论 rect 多异常（0×0、滚动后越界），浮层始终完整留在视口内
+    top = Math.max(8, Math.min(top, Math.max(8, vh - bh - 8)));
+    bar.style.left = left + "px";
+    bar.style.top = top + "px";
+  }
+
+  // 选区端点所在正文块（p/li/td/th 且在 .sec-body 内）；标题/占位/操作按钮 → null
+  function selBlock(node) {
+    const el = node && node.nodeType === 3 ? node.parentNode : node;
+    if (!el || !el.closest) return null;
+    if (el.closest(".sec-empty") || el.closest(".h-ops")) return null;
+    const blk = el.closest("p,li,td,th");
+    if (!blk || !blk.closest("#paperPreview") || !blk.closest(".sec-body")) return null;
+    return blk;
+  }
+
+  function updateSelBarFromPreview() {
+    if (view !== "workspace" || paperEditMode || secEditIdx >= 0 || busy) { hideSelBar(); return; }
+    const sel = window.getSelection();
+    if (!sel || sel.rangeCount === 0 || sel.isCollapsed || !String(sel).trim()) { hideSelBar(); return; }
+    const range = sel.getRangeAt(0);
+    const b0 = selBlock(range.startContainer);
+    const b1 = selBlock(range.endContainer);
+    if (!b0 || b0 !== b1) { hideSelBar(); return; } // 跨块/标题/空正文提示 → 无有效选择
+    selTarget = { kind: "pv", no: paperNo, block: b0 };
+    placeSelBar(range.getBoundingClientRect());
+  }
+
+  function updateSelBarFromTa(ta) {
+    if (busy || !ta || document.activeElement !== ta) { hideSelBar(); return; }
+    const s = ta.selectionStart;
+    const e = ta.selectionEnd;
+    if (!(e > s) || !ta.value.slice(s, e).trim()) { hideSelBar(); return; }
+    selTarget = { kind: "ta", ta };
+    placeSelBar(taCaretRect(ta, s, e));
+  }
+
+  // 镜像层求 textarea 内选区起点的视口矩形（浮层定位用）
+  const TA_MIRROR_STYLE = ["fontFamily", "fontSize", "fontWeight", "fontStyle", "lineHeight",
+    "letterSpacing", "wordSpacing", "textIndent", "paddingTop", "paddingRight",
+    "paddingBottom", "paddingLeft", "boxSizing", "whiteSpace", "wordWrap", "textAlign"];
+  function taCaretRect(ta, start, end) {
+    let m = document.getElementById("taMirror");
+    if (!m) {
+      m = document.createElement("div");
+      m.id = "taMirror";
+      m.style.cssText = "position:absolute;visibility:hidden;top:0;left:-9999px;overflow:hidden";
+      document.body.appendChild(m);
+    }
+    const cs = getComputedStyle(ta);
+    m.style.width = ta.clientWidth + "px";
+    TA_MIRROR_STYLE.forEach((k) => { m.style[k] = cs[k]; });
+    m.textContent = ta.value.slice(0, start);
+    const sp = document.createElement("span");
+    sp.textContent = ta.value.slice(start, end) || "\u200b";
+    m.appendChild(sp);
+    const tr = ta.getBoundingClientRect();
+    const padL = parseFloat(cs.paddingLeft) || 0;
+    const padT = parseFloat(cs.paddingTop) || 0;
+    const lh = parseFloat(cs.lineHeight) || parseFloat(cs.fontSize) || 16;
+    const x = Math.max(tr.left, tr.left + padL + sp.offsetLeft - ta.scrollLeft);
+    const y = tr.top + padT + sp.offsetTop - ta.scrollTop;
+    return { left: x, top: y, width: Math.min(sp.offsetWidth || 40, tr.width), bottom: y + lh };
+  }
+
+  // ---- B/I/U：Markdown 源文映射与包裹 ----
+
+  // 单行 md → 可见纯文本 + 每个纯文本字符的源文偏移（剥离 **粗**/*斜*/<u>下</u> 标记；
+  // 递归扫描区间，支持标记嵌套（如 *斜体内含<u>下划线</u>*），与 escInline 渲染行为一致）
+  function pvPlainMap(s) {
+    const plain = [];
+    const map = [];
+    const scan = (from, to) => {
+      let i = from;
+      while (i < to) {
+        const rest = s.slice(i, to);
+        let m;
+        if ((m = rest.match(/^\*\*([^*]+)\*\*/))) { scan(i + 2, i + 2 + m[1].length); i += m[0].length; }
+        else if ((m = rest.match(/^\*([^*\n]+)\*/))) { scan(i + 1, i + 1 + m[1].length); i += m[0].length; }
+        else if ((m = rest.match(/^<u>([\s\S]*?)<\/u>/))) { scan(i + 3, i + 3 + m[1].length); i += m[0].length; }
+        else { plain.push(s[i]); map.push(i); i += 1; }
+      }
+    };
+    scan(0, s.length);
+    return { plain: plain.join(""), map: map };
+  }
+
+  // 包裹前统一剥离选区内全部行内标记（粗/斜/下划线），避免叠成 **…*… 等嵌套坏标记
+  function stripFmt(s) {
+    let t = s;
+    Object.keys(SEL_FMT).forEach((k) => {
+      t = t.split(SEL_FMT[k].open).join("").split(SEL_FMT[k].close).join("");
+    });
+    return t;
+  }
+
+  // 对行数组 lines 上的若干 [a,b) 片段施加/取消格式（原地修改）。
+  // 全部片段外侧已带同种标记 → 取消包裹（重复选择再点 = 切换）；否则先去内部同类标记再包裹。
+  function applyFmtToSegments(lines, segs, kind) {
+    const f = SEL_FMT[kind];
+    segs = segs.map((sg) => {
+      const line = lines[sg.k];
+      let a = sg.a;
+      let b = sg.b;
+      while (a < b && /\s/.test(line[a])) a += 1;
+      while (b > a && /\s/.test(line[b - 1])) b -= 1;
+      return { k: sg.k, a: a, b: b };
+    }).filter((sg) => sg.a < sg.b);
+    if (!segs.length) return false;
+    const wrapped = (sg) => {
+      const line = lines[sg.k];
+      if (sg.a - f.open.length < 0) return false;
+      if (!line.startsWith(f.open, sg.a - f.open.length) || !line.startsWith(f.close, sg.b)) return false;
+      // 单斜体标记不得紧贴 **（防把粗体边界误判成斜体）
+      if (kind === "i" && (line[sg.a - 2] === "*" || line[sg.b + 1] === "*")) return false;
+      return true;
+    };
+    const allWrapped = segs.every(wrapped);
+    segs.sort((x, y) => y.k - x.k || y.a - x.a); // 行倒序+行内倒序，改前段不漂移后段偏移
+    segs.forEach((sg) => {
+      const line = lines[sg.k];
+      if (allWrapped) {
+        lines[sg.k] = line.slice(0, sg.a - f.open.length) + line.slice(sg.a, sg.b)
+          + line.slice(sg.b + f.close.length);
+      } else {
+        lines[sg.k] = line.slice(0, sg.a) + f.open + stripFmt(line.slice(sg.a, sg.b))
+          + f.close + line.slice(sg.b);
+      }
+    });
+    return true;
+  }
+
+  // 段落/列表项：块内选区 → 行片段（多行段按渲染时的「行拼接 + 空格」做映射）
+  function paraSegs(lines, block, text) {
+    const l0 = Number(block.dataset.l0);
+    const l1 = block.dataset.l1 === undefined ? l0 : Number(block.dataset.l1);
+    if (!Number.isFinite(l0) || !Number.isFinite(l1)) return null;
+    const map = []; // 拼接纯文本每个字符 → {k, pos}（行间空格为 null）
+    let plain = "";
+    for (let k = l0; k <= l1; k++) {
+      const pm = pvPlainMap(lines[k] || "");
+      if (k > l0) { plain += " "; map.push(null); }
+      plain += pm.plain;
+      pm.map.forEach((p) => map.push({ k: k, pos: p }));
+    }
+    const t = text.trim();
+    const idx = t ? plain.indexOf(t) : -1;
+    if (idx < 0) return null;
+    const segs = [];
+    for (let i = idx; i < idx + t.length; i += 1) {
+      const e = map[i];
+      if (!e) continue; // 行间拼接空格
+      const last = segs[segs.length - 1];
+      if (last && last.k === e.k && last.b === e.pos) last.b = e.pos + 1;
+      else segs.push({ k: e.k, a: e.pos, b: e.pos + 1 });
+    }
+    return segs;
+  }
+
+  function pvFmtPara(lines, block, text, kind) {
+    const segs = paraSegs(lines, block, text);
+    if (!segs) return null;
+    const copy = lines.slice();
+    return applyFmtToSegments(copy, segs, kind) ? copy.join("\n") : null;
+  }
+
+  // 表格单元格：选区映射到该行第 c 列的片段内（返回 {k, line(trim 行), segs}）
+  function cellSegs(lines, cell, text) {
+    const k = Number(cell.dataset.l0);
+    const c = Number(cell.dataset.c);
+    if (!Number.isFinite(k) || !Number.isFinite(c)) return null;
+    const line = (lines[k] || "").trim();
+    const bodyStart = line.indexOf("|") + 1;
+    const bodyEnd = line.lastIndexOf("|");
+    if (!line.startsWith("|") || bodyEnd <= bodyStart) return null;
+    const rawCells = line.slice(bodyStart, bodyEnd).split("|");
+    if (c >= rawCells.length) return null;
+    let off = bodyStart;
+    for (let ci = 0; ci < c; ci += 1) off += rawCells[ci].length + 1;
+    const cellSeg = rawCells[c];
+    const pm = pvPlainMap(cellSeg);
+    const t = text.trim();
+    const idx = t ? pm.plain.indexOf(t) : -1;
+    if (idx < 0) return null;
+    return { k: k, line: line,
+      segs: [{ k: k, a: off + pm.map[idx], b: off + pm.map[idx + t.length - 1] + 1 }] };
+  }
+
+  function pvFmtCell(lines, cell, text, kind) {
+    const m = cellSegs(lines, cell, text);
+    if (!m) return null;
+    const copy = lines.slice();
+    copy[m.k] = m.line; // 与渲染器一致按 trim 形态定坐标
+    return applyFmtToSegments(copy, m.segs, kind) ? copy.join("\n") : null;
+  }
+
+  // 用新文本替换若干片段（AI 重写/扩写/缩写写回用，原地改 lines）：
+  // 倒序处理防偏移漂移；正序最后一段（倒序第一个）承载全文，其余片段清空
+  function replaceSegs(lines, segs, newText) {
+    const sorted = segs.slice().sort((x, y) => y.k - x.k || y.a - x.a);
+    sorted.forEach((sg, i) => {
+      const line = lines[sg.k];
+      lines[sg.k] = line.slice(0, sg.a) + (i === 0 ? newText : "") + line.slice(sg.b);
+    });
+    return true;
+  }
+
+  // 预览态：整段替换 P 块对应的 md 源行（转表格/转流程图结果可能多行，直接 splice；
+  // 上下相邻行非空时补空行，保证表格/新段落不被上一块吞并）
+  function pvBlockMd(lines, block, newLines) {
+    try {
+      if (!block || block.tagName !== "P") return null;
+      const l0 = Number(block.dataset.l0);
+      const l1 = block.dataset.l1 === undefined ? l0 : Number(block.dataset.l1);
+      if (!Number.isFinite(l0) || !Number.isFinite(l1) || l0 < 0 || l1 < l0 || l1 >= lines.length) return null;
+      if (!lines[l0].trim()) return null;
+      const clean = newLines.map((s) => String(s).replace(/\r/g, "").trim()).filter(Boolean);
+      if (!clean.length) return null;
+      const prevBlank = l0 === 0 || !lines[l0 - 1].trim();
+      const nextBlank = l1 === lines.length - 1 || !lines[l1 + 1].trim();
+      const out = lines.slice();
+      out.splice(l0, l1 - l0 + 1,
+        ...(prevBlank ? [] : [""]), ...clean, ...(nextBlank ? [] : [""]));
+      return out.join("\n");
+    } catch (e) { return null; }
+  }
+
+  // 预览态：把块内选区文本在 md 源文中替换为 newText（AI 结果纯文本，换行压平防破坏行结构）
+  function pvReplaceText(lines, block, selText, newText) {
+    const safe = String(newText).replace(/\r\n?/g, "\n").replace(/\n+/g, " ").trim();
+    if (!safe || /[|`]/.test(safe)) return null; // 含表格/代码符号时禁替换，防破坏行结构
+    try {
+      const copy = lines.slice();
+      let segs;
+      if (block.tagName === "TD" || block.tagName === "TH") {
+        const m = cellSegs(lines, block, selText);
+        if (!m) return null;
+        copy[m.k] = m.line;
+        segs = m.segs;
+      } else {
+        segs = paraSegs(lines, block, selText);
+        if (!segs) return null;
+      }
+      replaceSegs(copy, segs, safe);
+      return copy.join("\n");
+    } catch (e) { return null; }
+  }
+
+  async function applyPvFmt(no, block, kind) {
+    const sel = window.getSelection();
+    const text = String(sel || "");
+    hideSelBar();
+    if (sel) sel.removeAllRanges();
+    if (!text.trim() || !no || contentCache[no] === undefined) return;
+    const lines = String(contentCache[no]).replace(/\r\n?/g, "\n").split("\n");
+    const oldMd = lines.join("\n");
+    let newMd = null;
+    try {
+      newMd = (block.tagName === "TD" || block.tagName === "TH")
+        ? pvFmtCell(lines, block, text, kind)
+        : pvFmtPara(lines, block, text, kind);
+    } catch (e) { newMd = null; }
+    if (!newMd || newMd === oldMd) return; // 映射失败/无有效改动 → 静默跳过
+    await commitPvMd(no, newMd);
+  }
+
+  // 预览态写回统一出口：保存 + 编辑器/缓存/目录/字数同步（B/I/U 与 AI 替换共用）
+  async function commitPvMd(no, newMd) {
+    try {
+      await saveChapterRaw(no, newMd);
+    } catch (e) {
+      alert("保存失败：" + e.message);
+      return;
+    }
+    contentCache[no] = newMd;
+    editorOriginal = newMd;
+    $("#editorContent").value = newMd;
+    delete sectionCache[no];
+    renderPreview(no, newMd);
+    updateEditorDirty();
+    ensureSections(no).then(() => renderTocTree()).catch(() => {});
+    refreshChapterListFromProject();
+    refreshWordCount();
+  }
+
+  // textarea 态：包裹当前选区（setRangeText 保留原生撤销栈），派发 input 走原脏检查
+  function applyTaFmt(ta, kind) {
+    const f = SEL_FMT[kind];
+    const v = ta.value;
+    let a = ta.selectionStart;
+    let b = ta.selectionEnd;
+    while (a < b && /\s/.test(v[a])) a += 1;
+    while (b > a && /\s/.test(v[b - 1])) b -= 1;
+    if (a >= b) { hideSelBar(); return; }
+    let already = a - f.open.length >= 0
+      && v.startsWith(f.open, a - f.open.length) && v.startsWith(f.close, b);
+    if (already && kind === "i" && (v[a - 2] === "*" || v[b + 1] === "*")) already = false;
+    if (already) {
+      // 标记在选区外侧 → 连同外侧标记一起替换为纯文本
+      ta.setRangeText(v.slice(a, b), a - f.open.length, b + f.close.length, "select");
+    } else {
+      const inner = v.slice(a, b);
+      const sel = inner.length > f.open.length + f.close.length
+        && inner.startsWith(f.open) && inner.endsWith(f.close)
+        ? inner.slice(f.open.length, inner.length - f.close.length) // 选区含标记本身 → 先剥内部
+        : stripFmt(inner);
+      ta.setRangeText(f.open + sel + f.close, a, b, "select");
+    }
+    ta.dispatchEvent(new Event("input", { bubbles: true }));
+    updateSelBarFromTa(ta);
+  }
+
+  function applySelFmt(kind) {
+    if (busy || !selTarget) return;
+    if (selTarget.kind === "ta") applyTaFmt(selTarget.ta, kind);
+    else applyPvFmt(selTarget.no, selTarget.block, kind);
+  }
+
+  // ---- AI 重写/扩写/缩写（2026-12-03）：/api/ai_text 生成 → 预览确认 → 写回 ----
+  // 预览态替换走 commitPvMd 立即保存；textarea 态 setRangeText+input 走原脏检查、原保存按钮。
+  const AI_LABEL = { rewrite: "重写", expand: "扩写", condense: "缩写", table: "转表格", flow: "转流程图" };
+  let aiPending = null; // {target, text, mode}（hideSelBar 前快照目标）
+  let aiReq = false;
+
+  async function aiAction(mode, btn) {
+    if (aiReq || !selTarget) return;
+    const t = selTarget;
+    const whole = (mode === "table" || mode === "flow"); // 整块替换模式（生成表格/箭头链）
+    if (whole && t.kind === "pv" && (!t.block || t.block.tagName !== "P")) {
+      alert("转表格/转流程图按整段替换，请在预览中选中正文段落（不支持表格单元格、标题、列表项）");
+      hideSelBar();
+      return;
+    }
+    let text = "";
+    if (t.kind === "ta") text = t.ta.value.slice(t.ta.selectionStart, t.ta.selectionEnd);
+    else if (whole) text = t.block ? String(t.block.textContent || "") : ""; // 整块模式取全段文字送 AI
+    else text = String(window.getSelection() || "");
+    if (!text.trim()) { hideSelBar(); return; }
+    aiReq = true;
+    const old = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = "⏳";
+    hideSelBar();
+    aiPending = { target: t, text: text, mode: mode };
+    try {
+      const fd = new FormData();
+      fd.append("mode", mode);
+      fd.append("text", text);
+      const r = await fetch("/api/ai_text", { method: "POST", body: fd });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok || j.error) {
+        alert((AI_LABEL[mode] || "AI") + "失败：" + (j.error || ("HTTP " + r.status)));
+        aiPending = null;
+        return;
+      }
+      openAiBox(mode, text, j.text || "");
+    } catch (e) {
+      alert("AI 请求失败：" + e.message);
+      aiPending = null;
+    } finally {
+      aiReq = false;
+      btn.disabled = false;
+      btn.textContent = old;
+    }
+  }
+
+  function openAiBox(mode, orig, result) {
+    $("#aiTitle").textContent = "AI " + (AI_LABEL[mode] || "") + "结果";
+    $("#aiOrig").textContent = orig;
+    $("#aiResult").value = result;
+    $("#aiMask").classList.remove("hidden");
+    $("#aiResult").focus();
+  }
+  function closeAiBox() {
+    $("#aiMask").classList.add("hidden");
+    aiPending = null;
+  }
+
+  async function aiApplyClick() {
+    const p = aiPending;
+    if (!p) { closeAiBox(); return; }
+    const newText = $("#aiResult").value.trim();
+    if (!newText) { alert("结果为空，不能应用"); return; }
+    closeAiBox();
+    if (p.target.kind === "ta") {
+      const ta = p.target.ta;
+      ta.focus(); // textarea 失焦时选区保留，直接原位替换
+      ta.setRangeText(newText, ta.selectionStart, ta.selectionEnd, "end");
+      ta.dispatchEvent(new Event("input", { bubbles: true }));
+      return;
+    }
+    const no = p.target.no, block = p.target.block;
+    if (!no || contentCache[no] === undefined) return;
+    const lines = String(contentCache[no]).replace(/\r\n?/g, "\n").split("\n");
+    const oldMd = lines.join("\n");
+    const whole = (p.mode === "table" || p.mode === "flow");
+    const newMd = whole
+      ? pvBlockMd(lines, block, String(newText).split("\n"))
+      : pvReplaceText(lines, block, p.text, newText);
+    if (!newMd || newMd === oldMd) {
+      alert(whole ? "无法定位该段落的源文（内容可能已变化），已放弃替换"
+                  : "无法把该选区映射回源文（内容可能已变化或结果含表格符号），已放弃替换");
+      return;
+    }
+    await commitPvMd(no, newMd);
+  }
+
+  function bindSelBar() {
+    const bar = $("#selBar");
+    // 点浮层不抢占焦点/选区（否则预览选区被收起、textarea 光标丢失）
+    bar.addEventListener("mousedown", (e) => e.preventDefault());
+    bar.querySelectorAll("button[data-fmt]").forEach((btn) =>
+      btn.addEventListener("click", () => applySelFmt(btn.dataset.fmt)));
+    // AI 重写/扩写/缩写：请求 → 预览模态 → 替换/弃用
+    bar.querySelectorAll("button[data-ai]").forEach((btn) =>
+      btn.addEventListener("click", () => aiAction(btn.dataset.ai, btn)));
+    $("#aiApply").addEventListener("click", aiApplyClick);
+    $("#aiDiscard").addEventListener("click", closeAiBox);
+    $("#aiCloseX").addEventListener("click", closeAiBox);
+    $("#aiMask").addEventListener("mousedown", (e) => {
+      if (e.target.id === "aiMask") closeAiBox();
+    });
+    $("#aiMask").addEventListener("keydown", (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === "Enter") aiApplyClick(); // Ctrl+Enter 快捷替换
+    });
+    // 预览态：文档级 selectionchange（textarea 态由自身事件管理，此处跳过避免互相打架）
+    document.addEventListener("selectionchange", () => {
+      const ae = document.activeElement;
+      if (ae && (ae.tagName === "TEXTAREA" || ae.tagName === "INPUT")) return;
+      updateSelBarFromPreview();
+    });
+    // 鼠标/键盘完成选择后统一刷新（部分浏览器拖拽期间不发 selectionchange）
+    const onPick = (e) => {
+      const el = e.target;
+      if (!el || !el.closest) return;
+      if (el.id === "editorContent" || el.id === "secEditTa") {
+        setTimeout(() => updateSelBarFromTa(el), 0);
+      } else if (el.closest("#paperPreview")) {
+        setTimeout(updateSelBarFromPreview, 0);
+      }
+    };
+    document.addEventListener("mouseup", onPick);
+    document.addEventListener("keyup", onPick);
+    // 滚动/缩放重定位（浮层 fixed，选区移走即隐藏或跟随）
+    let raf = 0;
+    const reposition = () => {
+      if (!selTarget) return;
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(() => {
+        if (selTarget && selTarget.kind === "pv") updateSelBarFromPreview();
+        else if (selTarget) updateSelBarFromTa(selTarget.ta);
+      });
+    };
+    window.addEventListener("scroll", reposition, true);
+    window.addEventListener("resize", reposition);
+    // Esc：取消选择并收起
+    document.addEventListener("keydown", (e) => {
+      if (e.key !== "Escape") return;
+      const mask = $("#aiMask");
+      if (mask && !mask.classList.contains("hidden")) { closeAiBox(); return; }
+      const s = window.getSelection();
+      if (s) s.removeAllRanges();
+      // textarea 内：Escape 不清原生选区，随后的 keyup 会经 onPick 重新弹出浮层 → 一并折叠
+      const ae = document.activeElement;
+      if (ae && (ae.tagName === "TEXTAREA" || ae.tagName === "INPUT") && ae.selectionStart != null) {
+        const pos = ae.selectionEnd;
+        ae.setSelectionRange(pos, pos);
+      }
+      hideSelBar();
+    });
+    // 编辑器失焦（焦点没去浮层）→ 收起
+    document.addEventListener("focusout", (e) => {
+      if (e.target.id !== "editorContent" && e.target.id !== "secEditTa") return;
+      const rt = e.relatedTarget;
+      if (rt && rt.closest && rt.closest("#selBar")) return;
+      hideSelBar();
+    });
   }
 
   // ============ 工具 ============
@@ -1557,6 +2163,7 @@
     bindGen();
     bindEditorGuards();
     bindPrefs();
+    bindSelBar();
     init();
   });
 

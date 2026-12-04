@@ -308,10 +308,20 @@ body {
 .file-names li {
   background: #fff;
   border: 1px solid var(--border);
-  padding: 3px 10px;
+  padding: 3px 6px 3px 10px;
   border-radius: 12px;
   font-size: 12px; color: var(--text);
+  display: inline-flex; align-items: center; gap: 6px;
+  max-width: 100%;
 }
+.file-names li .fname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-names li .file-del {
+  background: none; border: none; padding: 0 3px;
+  font-size: 12px; line-height: 1.4; color: var(--text-3);
+  cursor: pointer; border-radius: 50%; flex: none;
+}
+.file-names li .file-del:hover { color: #d03050; }
+.file-names li .file-del:disabled { cursor: wait; opacity: .55; }
 
 /* ===== Info Banner ===== */
 .info-banner {
@@ -769,4 +779,126 @@ body {
 @media (max-width: 900px) {
   .pref-layouts { grid-template-columns: 1fr; }
   .pref-themes { grid-template-columns: repeat(3, 1fr); }
+}
+
+/* ============ 选择正文悬浮操作条（2026-12-03 新增，对齐商鞍AI「选择正文」） ============
+   预览态正文 / 编辑态 textarea 选中文字后，浮出于选区上方（JS 用 fixed 定位）。
+   B/I/U 真实写回 Markdown；重写/扩写/缩写/转表格/转流程图为 AI 动作占位（禁用态）。 */
+.sel-bar {
+  position: fixed;
+  z-index: 200;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  max-width: calc(100vw - 16px);
+  overflow-x: auto;
+  padding: 4px 6px;
+  background: #fff;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: 0 6px 24px rgba(20, 40, 60, .14);
+  white-space: nowrap;
+}
+.sel-bar button {
+  flex: none;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1;
+  padding: 7px 9px;
+  border-radius: 7px;
+}
+.sel-bar button:hover:not(:disabled) { background: #eef3ff; color: var(--primary); }
+.sel-bar button:disabled { opacity: .42; cursor: not-allowed; }
+.sel-bar .st-b { font-weight: 700; font-family: Georgia, "Times New Roman", serif; }
+.sel-bar .st-i { font-style: italic; font-family: Georgia, "Times New Roman", serif; }
+.sel-bar .st-u { text-decoration: underline; }
+.sel-bar .st-sep { flex: none; width: 1px; height: 16px; margin: 0 3px; background: var(--border); }
+
+/* 选区高亮：纸面正文与两个编辑框统一蓝色淡底（对齐参考图选中态） */
+#paperPreview ::selection,
+.editor-content::selection,
+.sec-edit-ta::selection { background: #cfe0ff; color: inherit; }
+
+@media (max-width: 640px) {
+  .sel-bar { padding: 3px 4px; gap: 1px; }
+  .sel-bar button { font-size: 12px; padding: 6px 7px; }
+  .sel-bar .st-sep { margin: 0 2px; }
+}
+
+/* ===== 「选择正文」AI 重写/扩写/缩写预览模态（2026-12-03） ===== */
+.ai-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 300;
+  background: rgba(15, 23, 42, .38);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.ai-box {
+  width: min(560px, calc(100vw - 24px));
+  max-height: calc(100vh - 48px);
+  overflow: auto;
+  background: #fff;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: 0 12px 40px rgba(15, 23, 42, .22);
+  padding: 16px 18px;
+}
+.ai-hd {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text);
+  margin-bottom: 6px;
+}
+.ai-x {
+  border: 0;
+  background: none;
+  font-size: 20px;
+  line-height: 1;
+  padding: 2px 6px;
+  cursor: pointer;
+  color: var(--text-3);
+  border-radius: 6px;
+}
+.ai-x:hover { color: var(--text); background: #f1f4f8; }
+.ai-lbl { font-size: 12px; color: var(--text-2); margin: 8px 0 4px; }
+.ai-orig {
+  font-size: 13px;
+  line-height: 1.7;
+  color: var(--text-2);
+  background: #f6f8fb;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  max-height: 8em;
+  overflow: auto;
+  white-space: pre-wrap;
+}
+.ai-box textarea {
+  width: 100%;
+  box-sizing: border-box;
+  font-size: 13.5px;
+  line-height: 1.7;
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  resize: vertical;
+}
+.ai-box textarea:focus { outline: none; border-color: var(--primary); }
+.ai-acts {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 12px;
+}
+@media (max-width: 640px) {
+  .ai-box { padding: 12px 14px; }
 }

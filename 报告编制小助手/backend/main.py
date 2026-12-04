@@ -21,6 +21,7 @@ import uvicorn
 
 from config import FRONTEND_DIR, HOST, PORT
 import storage
+import ai_edit
 from engine import data_model, chapters
 from engine.calcs import run_v85
 from generator import md_gen, docx_gen
@@ -163,6 +164,32 @@ def _run_parse(pid):
             summary[key] = len(summary[key])
     storage.set_meta(pid, parse=summary)
     return summary
+
+
+# ---------------- 删除已上传文件（误传/不再需要） ----------------
+@app.post("/api/delete_upload")
+def delete_upload(pid: str = Form(..., pattern=_PID_PATTERN), filename: str = Form(...)):
+    """删除单个已上传文件：storage.delete_upload 同步移除磁盘文件与 meta 记录，
+    upload_version++ 使分章缓存失效（与上传同机制，生成按钮态由前端事件驱动刷新）。
+    data 类文件删除后重新解析基础数据（与上传流程对称）。
+    删除失败（文件被占用等）时 meta 未写回，原文件保持不变，返回明确错误。"""
+    try:
+        entry, err = storage.delete_upload(pid, filename)
+    except OSError:
+        return JSONResponse({"error": "文件无法删除（可能被其他程序打开占用），「%s」已保留" % filename},
+                            status_code=500)
+    if err:
+        return JSONResponse({"error": err}, status_code=404)
+    parse_result = None
+    parse_error = None
+    if entry.get("category") == "data":
+        try:
+            parse_result = _run_parse(pid)
+        except Exception:
+            parse_error = traceback.format_exc(limit=3)
+            traceback.print_exc()
+    return {"deleted": filename, "category": entry.get("category"),
+            "parse": parse_result, "parse_error": parse_error}
 
 
 def _prepare_context(pid, form):
@@ -609,6 +636,20 @@ def save_chapter(pid: str = Form(..., pattern=_PID_PATTERN), no: int = Form(...)
     entry["edited"] = True
     storage.set_meta(pid, chapters_ready=ready)
     return {"status": "ok", "no": no, "file": os.path.basename(path)}
+
+
+# ---------------- 「选择正文」AI 重写/扩写/缩写（2026-12-03） ----------------
+@app.post("/api/ai_text")
+def api_ai_text(mode: str = Form(...), text: str = Form(...)):
+    """对选中正文做 AI 处理（rewrite/expand/condense），只返回结果文本不落盘。
+
+    写回由前端预览确认后走既有 save_chapter，与本接口解耦。
+    模型配置见 backend/ai_edit.py（.env：AI_BASE_URL/AI_API_KEY/AI_MODEL）。
+    """
+    ok, msg = ai_edit.ai_text(mode, text)
+    if not ok:
+        return JSONResponse({"error": msg}, status_code=400)
+    return {"status": "ok", "text": msg}
 
 
 # ---------------- 两阶段生成：完整报告（阶段2：合并 + DOCX） ----------------

@@ -59,20 +59,45 @@ def _add_para(doc, text, style=None, align=None, indent_chars=0, size=12,
     return p
 
 
-def _add_runs(p, text, cn_font="宋体", size=12, bold=False, color=None):
-    """解析 **加粗** 与 `行内码` 标记"""
-    for seg in re.split(r"(\*\*.*?\*\*|`.*?`)", text):
+def _md_inline_plain(text):
+    """去行内格式标记只留文字（**粗体**/*斜体*/<u>下划线</u>）。
+    用于不承载 run 级格式的出口（模板填充纯文本段、表格单元格等）——宁 plain 不漏标记。"""
+    t = re.sub(r"\*\*(.+?)\*\*", r"\1", text)
+    t = re.sub(r"\*([^*\n]+)\*", r"\1", t)
+    t = re.sub(r"<u>(.*?)</u>", r"\1", t, flags=re.S)
+    return t
+
+
+_INLINE_SPLIT_RE = re.compile(r"(\*\*[^*]+\*\*|`[^`]+`|\*[^*\n]+\*|<u>.*?</u>)")
+
+
+def _add_runs(p, text, cn_font="宋体", size=12, bold=False, color=None, _i=False, _u=False):
+    """解析 **加粗**、*斜体*、<u>下划线</u> 与 `行内码` 标记（2026-12-03 扩展后两种，
+    配合前端「选择正文」B/I/U 写回）。递归处理，允许组合（如斜体内含下划线）时
+    标记也不外泄；仅命中的 run 显式写 bold/italic/underline，同 FR-加粗-1 按需写入。"""
+    for seg in _INLINE_SPLIT_RE.split(text):
         if not seg:
             continue
         if seg.startswith("**") and seg.endswith("**"):
-            r = p.add_run(seg[2:-2])
-            _set_font(r, cn_font, "Times New Roman", size, True, color)
+            _add_runs(p, seg[2:-2], cn_font, size, True, color, _i, _u)
         elif seg.startswith("`") and seg.endswith("`"):
             r = p.add_run(seg[1:-1])
             _set_font(r, cn_font, "Times New Roman", size, bold, color)
+            if _i:
+                r.font.italic = True
+            if _u:
+                r.font.underline = True
+        elif seg.startswith("<u>") and seg.endswith("</u>"):
+            _add_runs(p, seg[3:-4], cn_font, size, bold, color, _i, True)
+        elif len(seg) > 2 and seg.startswith("*") and seg.endswith("*"):
+            _add_runs(p, seg[1:-1], cn_font, size, bold, color, True, _u)
         else:
             r = p.add_run(seg)
             _set_font(r, cn_font, "Times New Roman", size, bold, color)
+            if _i:
+                r.font.italic = True
+            if _u:
+                r.font.underline = True
     return p
 
 
@@ -90,7 +115,7 @@ def _parse_md_table(block):
         # 跳过分隔行 |---|
         if all(re.fullmatch(r":?-{2,}:?", c) for c in cells if c):
             continue
-        rows.append([re.sub(r"\*\*(.*?)\*\*", r"\1", c) for c in cells])
+        rows.append([_md_inline_plain(c) for c in cells])
     return rows
 
 
@@ -296,7 +321,7 @@ def _tpl_parse_md(path):
 def _tpl_clean_para(text):
     t = re.sub(r"^\d+\.\s+", "", text.strip())
     t = re.sub(r"^[-*]\s+", "", t)
-    t = t.replace("**", "")
+    t = _md_inline_plain(t)  # 2026-12-03：原仅去 **，现同步去单 * 与 <u>（宁 plain 不漏标记）
     return re.sub(r"\s+", " ", t).strip()
 
 
@@ -308,7 +333,7 @@ def _tpl_parse_table(rows):
         cells = [c.strip().replace("\x00", "|") for c in body.split("|")]
         if all(re.match(r"^:?-{2,}:?$", c) for c in cells if c != ""):
             continue
-        data.append(cells)
+        data.append([_md_inline_plain(c) for c in cells])
     return data
 
 
@@ -1110,7 +1135,7 @@ def _parse_md_sections(md_files):
                         # → 未过滤 → 图注串进正文（"…如下图所示：【图8.4-1 …】经核查…"）。
                         # 两种写法都要拦：技能层输出 `**图X**`，部分章节用 `【图X】`。
                         continue
-                    clean.append(re.sub(r"\*\*(.*?)\*\*", r"\1", l).rstrip())
+                    clean.append(_md_inline_plain(l).rstrip())
                 key = cur_title
                 if key in sections:
                     _dup[key] = _dup.get(key, 1) + 1

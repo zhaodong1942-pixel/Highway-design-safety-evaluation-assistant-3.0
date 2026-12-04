@@ -332,6 +332,41 @@
     </div>
   </div>
 
+  <!-- 选择正文悬浮操作条（2026-12-03 新增，对齐商鞍AI「选择正文」交互）：
+       预览态正文/编辑态 textarea 选中文字后浮出于选区上方；
+       B/I/U 真实写回 Markdown（**粗体** / *斜体* / <u>下划线</u>，再点取消），
+       重写/扩写/缩写走 /api/ai_text（OpenAI 兼容接口，backend/.env 配置），
+       生成后弹预览确认再写回；转表格生成标准 Markdown 表格、转流程图生成
+       文本箭头链（步骤一 → 步骤二），预览态仅支持整段正文（P 段落）。 -->
+  <div id="selBar" class="sel-bar hidden" role="toolbar" aria-label="选择正文操作">
+    <button type="button" data-fmt="b" class="st-b" title="加粗（已加粗的选中内容再点取消）">B</button>
+    <button type="button" data-fmt="i" class="st-i" title="斜体（已斜体的选中内容再点取消）">I</button>
+    <button type="button" data-fmt="u" class="st-u" title="下划线（已下划线的选中内容再点取消）">U</button>
+    <span class="st-sep"></span>
+    <button type="button" data-ai="rewrite" title="AI 重写：同义润色（数字/桩号/规范引用保持不变），生成后预览确认">重写</button>
+    <button type="button" data-ai="expand" title="AI 扩写：适度充实细化，生成后预览确认">扩写</button>
+    <button type="button" data-ai="condense" title="AI 缩写：压缩冗长表述保留关键信息，生成后预览确认">缩写</button>
+    <span class="st-sep"></span>
+    <button type="button" data-ai="table" title="AI 转表格：把选中段落整理为 Markdown 表格（整段替换，预览态仅支持正文段落）">转表格</button>
+    <button type="button" data-ai="flow" title="AI 转流程图：把段落提炼为「步骤一 → 步骤二」文本流程（整段替换，预览态仅支持正文段落）">转流程图</button>
+  </div>
+
+  <!-- AI 重写/扩写/缩写结果预览（2026-12-03）：确认「替换」才写回正文，可先编辑结果或「弃用」 -->
+  <div id="aiMask" class="ai-mask hidden">
+    <div class="ai-box" role="dialog" aria-label="AI 生成结果预览">
+      <div class="ai-hd"><span id="aiTitle">AI 结果</span>
+        <button type="button" class="ai-x" id="aiCloseX" title="关闭（等同弃用）">&times;</button></div>
+      <div class="ai-lbl">原文</div>
+      <div class="ai-orig" id="aiOrig"></div>
+      <div class="ai-lbl">AI 生成结果（可再编辑，确认后点「替换」写回；数字与桩号请人工复核）</div>
+      <textarea id="aiResult" rows="6" spellcheck="false"></textarea>
+      <div class="ai-acts">
+        <button type="button" class="btn-secondary" id="aiDiscard">弃用</button>
+        <button type="button" class="btn-primary" id="aiApply">替换</button>
+      </div>
+    </div>
+  </div>
+
 </div>
 <script src="/static/js/app.js"></script>
 </body>
