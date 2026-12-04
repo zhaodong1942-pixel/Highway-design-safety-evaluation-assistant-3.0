@@ -42,3 +42,6 @@ node_modules/
 
 # ===== 本地记忆 / 配置（不入库）=====
 .workbuddy/
+
+# playwright-cli 测试产物（2026-12-04）
+.playwright-cli/

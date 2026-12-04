@@ -139,18 +139,15 @@
   }
 
   // 结果下载入口 → 工作台标题条按钮（替代原 resultArea 链接；
-  // 2026-12-02：「下载全文 MD」入口已移除，仅保留 Word 报告下载）
+  // 2026-12-02：「下载全文 MD」入口已移除，仅保留 Word 报告下载；
+  // 2026-12-04 与「汇总 Word 报告」合并：未产出 DOCX 时本入口无任何功能，原指路文案
+  // 「完整 DOCX 请点…」是零功能占位、与汇总按钮同屏重复 → 直接隐藏，产出后才显示）
   function setResultLinks(st) {
-    const enc = encodeURIComponent(pid);
     const dlDocx = $("#dlDocxBar");
     const docx = st.docx || (st.output || {}).docx;
-    if (st.status === "done" && docx) {
-      dlDocx.href = "/api/download/" + enc + "?kind=docx";
-      dlDocx.textContent = "下载 Word 报告";
-    } else {
-      dlDocx.href = "#";
-      dlDocx.textContent = "完整 DOCX 请点「汇总 Word 报告」";
-    }
+    const done = st.status === "done" && !!docx;
+    dlDocx.classList.toggle("hidden", !done);
+    if (done) dlDocx.href = "/api/download/" + encodeURIComponent(pid) + "?kind=docx";
   }
 
   async function checkHealth() {

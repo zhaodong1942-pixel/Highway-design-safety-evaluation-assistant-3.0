@@ -41,7 +41,8 @@
         <button type="button" class="btn-ghost toc-toggle" id="btnTocDrawer">目录</button>
         <button type="button" class="btn-ghost" id="btnBackSetup">编辑项目信息</button>
         <button type="button" class="btn-primary" id="btnAssemble" title="合并 12 章分章并生成完整 DOCX 报告">汇总 Word 报告</button>
-        <a class="btn-ghost" id="dlDocxBar" href="#">下载 Word 报告</a>
+        <!-- 下载入口仅在已有汇总产物时出现（2026-12-04 与「汇总 Word 报告」合并：未产出时不再显示指路占位） -->
+        <a class="btn-ghost hidden" id="dlDocxBar" href="#">下载 Word 报告</a>
       </div>
     </div>
   </div>
