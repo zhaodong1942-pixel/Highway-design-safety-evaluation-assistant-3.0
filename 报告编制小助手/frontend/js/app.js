@@ -22,6 +22,7 @@
   const sectionCache = {};      // no -> [{id,text}] 节标题列表（H2/H3，首个标题为章题不计）
   const collapsedSet = new Set(); // 目录树中手动收起的章号（默认全部展开，对齐参考页）
   let paperNo = 0;              // 纸面当前打开的章号
+  let projectStatus = null;     // 最近的服务端快照，表单变化时仅重算展示
   let paperEditMode = false;    // 纸面是否处于编辑态
 
   const $ = (sel) => document.querySelector(sel);
@@ -245,7 +246,6 @@
 
   function upload(cat, files, card) {
     if (!pid) return;
-    // 上传前单文件大小校验，超限直接拦截并给出明确文案
     for (const f of files) {
       if (f.size > MAX_UPLOAD_BYTES) {
         setUploadState(card, "error", { message: "上传失败：「" + f.name + "」超过 300MB 大小限制" });
@@ -257,7 +257,6 @@
     fd.append("pid", pid);
     fd.append("category", API_CAT[cat] || "data");
     for (const f of files) fd.append("files", f);
-    // XHR 以获得真实上传进度（fetch 不暴露上传进度）
     const xhr = new XMLHttpRequest();
     xhr.open("POST", "/api/upload");
     xhr.upload.addEventListener("progress", (e) => {
@@ -270,18 +269,81 @@
         setUploadState(card, "error", { message: "上传失败：" + (j.error || "HTTP " + xhr.status) });
         return;
       }
-      if (j.parse_error) {
-        alert("⚠ 文件已保存，但数据解析失败：\n" + (j.parse_error.split("\n")[0] || "格式不支持")
-          + "\n\n提示：系统仅支持 .docx / .xlsx 新版格式，.doc / .xls 请先用 Word / Excel 另存为转换后再上传。");
-      }
+      if (j.parse_error) alert("⚠ 文件已保存，但数据解析失败：\n" + (j.parse_error.split("\n")[0] || "格式不支持")
+        + "\n\n请检查文件格式，或转换为 .docx / .xlsx 后重新上传。");
       setUploadState(card, "done", { count: files.length });
       refreshUploadSummary();
     });
-    xhr.addEventListener("error", () => {
-      setUploadState(card, "error", { message: "上传失败：网络错误，请检查服务是否运行" });
-    });
+    xhr.addEventListener("error", () => setUploadState(card, "error", { message: "上传失败：网络错误，请检查服务是否运行" }));
     xhr.send(fd);
   }
+
+  function renderTemplateSource(st) {
+    const source = st.template_source || { mode: "none", name: "未找到可用模板" };
+    const label = source.mode === "uploaded" ? "当前使用本项目上传模板" : (source.mode === "builtin" ? "当前使用内置通用模板" : "没有 DOCX 模板，将使用内置文档构建");
+    $("#templateSource").textContent = label + " · " + source.name;
+  }
+
+  async function saveTemplatePreset() {
+    const fd = new FormData(); fd.append("pid", pid); fd.append("preset", $("#templatePreset").value);
+    try {
+      const r = await fetch("/api/template_preset", { method: "POST", body: fd });
+      const j = await r.json(); if (!r.ok) throw new Error(j.error || "保存失败");
+      renderTemplateSource({ template_source: j.template_source });
+    } catch (e) { alert("模板预设保存失败：" + e.message); }
+  }
+
+  function renderVersions(versions) {
+    const ul = $("#versionList"); ul.innerHTML = "";
+    (versions || []).slice().reverse().forEach((v) => {
+      const li = document.createElement("li");
+      li.appendChild(document.createTextNode(new Date((v.created || 0) * 1000).toLocaleString("zh-CN") + " · " + (v.label || "报告版本")));
+      [["docx", "Word"], ["full_md", "全文 MD"], ["zip", "分章 ZIP"]].forEach(([kind, label]) => {
+        if (!v.files || !v.files[kind]) return;
+        const a = document.createElement("a"); a.href = "/api/version/" + encodeURIComponent(pid) + "/" + encodeURIComponent(v.id) + "?kind=" + kind; a.textContent = label; li.appendChild(a);
+      });
+      ul.appendChild(li);
+    });
+  }
+
+  function renderFigurePanel(figures) {
+    const f = figures || {};
+    $("#figurePanel").textContent = f.caption_count
+      ? "图注 " + f.caption_count + " 处 · 自动生成图片 " + (f.generated_count || 0) + " 张 · 待补图/核对 " + (f.missing_count || 0) + " 处。当前自动生成仅涵盖 V85 运行速度图。"
+      : "生成分章后统计图注和 V85 图片；项目设计图需人工提供并复核。";
+    const grid = $("#figureGrid"); grid.innerHTML = "";
+    (f.generated || []).forEach((item) => {
+      const card = document.createElement("div"); card.className = "figure-card";
+      const img = document.createElement("img"); img.src = "/api/figure/" + encodeURIComponent(pid) + "/" + encodeURIComponent(item.file); img.alt = item.title; img.loading = "lazy";
+      const caption = document.createElement("p"); caption.textContent = "第 " + item.no + " 章 · " + item.title;
+      card.append(img, caption); grid.appendChild(card);
+    });
+  }
+
+  async function openHistory() {
+    $("#historyOverlay").classList.remove("hidden"); const list = $("#historyList"); list.innerHTML = "";
+    $("#historyStatus").textContent = "正在读取本机项目…";
+    try {
+      const r = await fetch("/api/projects"); if (!r.ok) throw new Error("HTTP " + r.status);
+      const projects = (await r.json()).projects || [];
+      $("#historyStatus").textContent = projects.length ? "本机项目与成果版本" : "尚无历史项目";
+      projects.forEach((project) => {
+        const li = document.createElement("li"); li.className = "history-project";
+        const title = document.createElement("b"); title.textContent = project.project_name || "未命名项目";
+        const meta = document.createElement("span"); meta.className = "history-meta"; meta.textContent = new Date((project.created || 0) * 1000).toLocaleString("zh-CN") + " · " + project.status + " · " + (project.version_count || 0) + " 个版本";
+        const open = document.createElement("button"); open.type = "button"; open.className = "btn-secondary"; open.textContent = "打开项目"; open.addEventListener("click", () => { location.href = "?pid=" + encodeURIComponent(project.pid); });
+        const head = document.createElement("div"); head.className = "history-project-head"; head.append(title, meta, open); li.appendChild(head);
+        const versions = document.createElement("ul"); versions.className = "history-versions";
+        fetch("/api/project/" + encodeURIComponent(project.pid) + "/versions").then((x) => x.json()).then((data) => (data.versions || []).slice().reverse().forEach((v) => {
+          const row = document.createElement("li"); row.appendChild(document.createTextNode(new Date((v.created || 0) * 1000).toLocaleString("zh-CN") + " · " + (v.label || "报告成果")));
+          [["docx", "Word"], ["full_md", "全文 MD"], ["zip", "分章 ZIP"]].forEach(([kind, label]) => { if (!v.files || !v.files[kind]) return; const a = document.createElement("a"); a.href = "/api/version/" + encodeURIComponent(project.pid) + "/" + encodeURIComponent(v.id) + "?kind=" + kind; a.textContent = label; row.appendChild(a); });
+          versions.appendChild(row);
+        })).catch(() => {});
+        li.appendChild(versions); list.appendChild(li);
+      });
+    } catch (e) { $("#historyStatus").textContent = "读取项目历史失败：" + e.message; }
+  }
+  function closeHistory() { $("#historyOverlay").classList.add("hidden"); }
 
   async function refreshUploadSummary() {
     if (!pid) return;
@@ -289,6 +351,8 @@
       const r = await fetch("/api/project/" + pid);
       const j = await r.json();
       const files = j.files || {};
+      updateChecks(j);
+      renderTemplateSource(j);
       const names = Object.keys(files);
       // 每个上传分类显示状态
       ALL_CATS.forEach((cat) => {
@@ -379,6 +443,9 @@
   }
 
   function bindExtras() {
+    ["input", "change"].forEach((event) => {
+      $("#setupView").addEventListener(event, () => renderPrecheck());
+    });
     $("#btnToggleExtra").addEventListener("click", () => {
       $("#extraFields").classList.toggle("hidden");
       $("#btnToggleExtra").textContent =
@@ -415,8 +482,11 @@
         alert("新建会话失败：" + e.message);
       }
     });
+    $("#templatePreset").addEventListener("change", saveTemplatePreset);
+    $("#btnHistory").addEventListener("click", openHistory);
+    $("#btnHistoryClose").addEventListener("click", closeHistory);
+    $("#historyOverlay").addEventListener("click", (e) => { if (e.target.id === "historyOverlay") closeHistory(); });
   }
-
   // ============ 大纲预览页（2026-12-02 新增：分章生成前的中间态，纯前端） ============
   // 展示报告 12 章框架：已有分章成果时展示真实章/节标题树，否则按引擎固定
   // 章标题（与 backend/engine/chapters.py CHAPTERS 一致）显示「待生成」。
@@ -443,32 +513,84 @@
     setView("outline");
   }
 
+  async function openChapterFromCheck(no) {
+    if (busy) return;
+    const st = await refreshChapterListFromProject();
+    if (!st || !wsChapters.some((c) => Number(c.no) === Number(no))) return;
+    setView("workspace");
+    setResultLinks(st);
+    updateDocName(st);
+    refreshWordCount();
+    await openChapterPaper(Number(no));
+    const panel = $("#reviewPanel");
+    if (panel) panel.open = true;
+    const paperTitle = $("#paperTitle");
+    const top = paperTitle.getBoundingClientRect().top + window.scrollY - 150;
+    window.scrollTo({ top: top > 0 ? top : 0, behavior: "smooth" });
+  }
+
   function renderOutline() {
     const ul = $("#outlineTree");
     ul.innerHTML = "";
-    const readyMap = {};
-    wsChapters.forEach((c) => { readyMap[c.no] = c; });
+    const readyMap = Object.fromEntries(wsChapters.map((c) => [c.no, c]));
+    const ready = projectStatus && projectStatus.chapters_ready || {};
+    const risks = [];
+    let readyCount = 0, sectionCount = 0;
     DEFAULT_OUTLINE.forEach((def) => {
       const real = readyMap[def.no];
+      const entry = ready[String(def.no)] || {};
+      const failed = (projectStatus && projectStatus.skills_failed || []).map(Number).includes(def.no);
+      const missing = entry.review_missing || {};
+      const consistency = entry.review_consistency;
+      const v85Issue = (def.no === 4 || def.no === 12) && (entry.review_v85 || {}).ok === false;
+      const riskCount = (failed ? 1 : 0) + (missing.placeholders ? 1 : 0)
+        + (consistency && consistency.status !== "passed" ? 1 : 0) + (v85Issue ? 1 : 0);
+      if (real) readyCount++;
       const li = document.createElement("li");
-      li.className = "outline-ch";
-      li.innerHTML =
-        '<div class="outline-row">'
-        + '<span class="outline-no">' + def.no + "</span>"
-        + '<span class="outline-title">第' + def.no + "章 " + esc(real ? real.title || def.title : def.title) + "</span>"
-        + '<span class="outline-badge ' + (real ? "ready" : "pending") + '">'
-        + (real ? "已生成" : "待生成") + "</span></div>"
-        + '<ul class="outline-sub"></ul>';
-      ul.appendChild(li);
-      // 已生成章异步补节标题（复用目录树缓存，本地请求开销可接受）
+      li.className = "outline-ch" + (riskCount ? " risk" : "");
+      const row = document.createElement(real ? "button" : "div");
+      row.className = "outline-row" + (real ? " outline-open" : "");
       if (real) {
-        ensureSections(def.no).then((secs) => {
-          const sub = li.querySelector(".outline-sub");
-          if (!sub) return;
-          sub.innerHTML = (secs || []).map((s) => "<li>" + esc(s.text) + "</li>").join("");
-        }).catch(() => { /* 节列表读取失败时仅显示章级标题 */ });
+        row.type = "button";
+        row.title = "打开第 " + def.no + " 章正文和待核查清单";
+        row.addEventListener("click", () => openChapterFromCheck(def.no));
       }
+      const noEl = document.createElement("span"); noEl.className = "outline-no"; noEl.textContent = def.no;
+      const title = document.createElement("span"); title.className = "outline-title";
+      title.textContent = "第" + def.no + "章 " + (real ? real.title || def.title : def.title);
+      const badge = document.createElement("span");
+      badge.className = "outline-badge " + (real ? (projectStatus.chapters_stale ? "pending" : "ready") : "pending");
+      badge.textContent = !real ? "待生成" : (projectStatus.chapters_stale ? "资料已更新" : (real.edited ? "已编辑" : "已生成"));
+      row.append(noEl, title, badge);
+      li.appendChild(row);
+      const sub = document.createElement("ul"); sub.className = "outline-sub";
+      li.appendChild(sub);
+      if (riskCount) risks.push({ no: def.no, text: "第 " + def.no + " 章：" + [failed && "技能回退", missing.placeholders && ("问号占位 " + missing.placeholders + " 处"),
+        consistency && consistency.status === "failed" && "MDSS 差异", consistency && consistency.status === "outdated" && "MDSS 待复核", v85Issue && "V85 未完成"].filter(Boolean).join("、") });
+      ul.appendChild(li);
+      if (real) ensureSections(def.no).then((secs) => {
+        sectionCount += secs.length;
+        $("#outlineSummary").textContent = readyCount + "/12 章已生成 · " + sectionCount + " 节标题 · 固定 12 章结构";
+        sub.innerHTML = secs.map((s) => "<li>" + esc(s.text) + "</li>").join("");
+      }).catch(() => {});
     });
+    $("#outlineSummary").textContent = readyCount + "/12 章已生成 · 0 节标题 · 固定 12 章结构";
+    const riskList = $("#outlineRiskList");
+    riskList.innerHTML = "";
+    risks.forEach((risk) => {
+      const li = document.createElement("li");
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "outline-risk-link";
+      button.textContent = "⚠ " + risk.text;
+      button.title = "打开第 " + risk.no + " 章正文和待核查清单";
+      button.addEventListener("click", () => openChapterFromCheck(risk.no));
+      li.appendChild(button);
+      riskList.appendChild(li);
+    });
+    $("#outlineSub").textContent = risks.length
+      ? "点击已生成章节或风险提示，可打开正文和待核查清单。"
+      : (readyCount ? "点击已生成章节可打开正文并查看待核查清单。" : "确认 12 章固定大纲与资料状态后开始生成；实际核查结果会在生成完成后显示。");
   }
 
   // ============ 生成（两阶段：分章 Markdown → 完整报告） ============
@@ -477,7 +599,8 @@
     $("#btnAssemble").addEventListener("click", assembleDocx);
     // 大纲预览页：返回表单 / 开始生成章节（复用既有分章生成流程）
     $("#btnOutlineBack").addEventListener("click", () => setView("setup"));
-    $("#btnStartGen").addEventListener("click", generateChapters);
+    $("#btnStartGen").addEventListener("click", () => generateChapters(false));
+    $("#btnForceGen").addEventListener("click", () => generateChapters(true));
     $("#btnBackSetup").addEventListener("click", () => {
       if (isEditorDirty() &&
           !confirm("当前章节有未保存的修改，离开工作台后将丢失。确定离开？")) return;
@@ -521,6 +644,7 @@
       startBtn.disabled = flag;
       startBtn.title = flag ? "任务执行中，请稍候…" : "";
     }
+    $("#btnForceGen").disabled = flag;
     // 工作台标题条的「汇总 Word 报告」同步置灰；恢复后由 refreshGenButtons() 重设业务提示
     const ab = $("#btnAssemble");
     if (ab) ab.disabled = flag;
@@ -535,8 +659,9 @@
   const MD_POLL_MAX_FAILS = 10;
   let mdPollFails = 0;
 
-  async function generateChapters() {
+  async function generateChapters(force = false) {
     if (busy) return;
+    if (force && !confirm("将重新生成全部 12 章并更新核查记录，已保存的人工编辑会被覆盖。确定继续？")) return;
     const form = collectForm();
     if (!form.project_name) {
       alert("请先填写项目名称");
@@ -552,6 +677,7 @@
     const fd = new FormData();
     fd.append("pid", pid);
     fd.append("form_json", JSON.stringify(form));
+    fd.append("force", force ? "true" : "false");
     try {
       const r = await fetch("/api/generate_chapters", { method: "POST", body: fd });
       const j = await r.json();
@@ -593,13 +719,18 @@
       const r = await fetch("/api/project/" + encodeURIComponent(pid));
       if (!r.ok) throw new Error("HTTP " + r.status);
       const j = await r.json();
-      mdPollFails = 0; // 单次失败忽略、下一轮重试；成功即清零
+      if (!mdPollTimer) return;
+      mdPollFails = 0;
       // 用后端真实进度驱动进度条与文案
       const ratio = Math.round((j.progress_ratio || 0) * 100);
       if (j.progress) setProgress(ratio, j.progress);
       if (j.status === "chapters_ready") {
+        stopMdPolling();
         // 终态：刷新章节状态并切入文档工作台
         showMdResult(null, j.progress || "12 章分章生成完成");
+        Object.keys(contentCache).forEach((k) => delete contentCache[k]);
+        Object.keys(sectionCache).forEach((k) => delete sectionCache[k]);
+        sectionsLoadStarted = false;
         await refreshChapterListFromProject();
         mdTaskDone();
         await enterWorkspace();
@@ -611,13 +742,11 @@
         mdTaskDone();
       }
     } catch (e) {
-      // 连续失败达阈值：停止轮询并给出明确提示（服务被停/网络中断）
       if (++mdPollFails >= MD_POLL_MAX_FAILS) {
         stopMdPolling();
         setProgress(0, "");
         $("#errorArea").classList.remove("hidden");
-        $("#errorArea").textContent = "❌ 服务连接中断（连续 " + MD_POLL_MAX_FAILS
-          + " 次无响应），请检查服务是否运行后刷新页面";
+        $("#errorArea").textContent = "❌ 服务连接中断（连续 " + MD_POLL_MAX_FAILS + " 次无响应），请检查服务是否运行后刷新页面";
         mdTaskDone();
       }
     }
@@ -643,10 +772,16 @@
 
   // 把项目状态应用到目录树（技能失败高亮 + 徽标 + 完成度），返回就绪章数
   function applyProjectStatus(st) {
+    updateChecks(st);
     skillsFailed = st.skills_failed || [];
     skillsFailedMsgs = st.skills_failed_msgs || {};
+    const preset = $("#templatePreset");
+    if (preset) preset.value = st.template_preset || "auto";
+    renderTemplateSource(st);
+    renderFigurePanel(st.figures || {});
+    renderVersions(st.output_versions || []);
     const ready = st.chapters_ready || {};
-    wsChapters = Object.keys(ready).sort((a, b) => a - b).map((k) => ({
+    wsChapters = Object.keys(ready).filter((k) => ready[k] && ready[k].ok).sort((a, b) => a - b).map((k) => ({
       no: Number(k),
       title: (ready[k] || {}).title || "",
       file: String((ready[k] || {}).path || "").split(/[\\/]/).pop(),
@@ -1017,6 +1152,7 @@
     try {
       const r = await fetch("/api/project/" + pid);
       const j = await r.json();
+      updateChecks(j);
       const files = j.files || {};
       const hasData = Object.values(files).some((f) => f.category === "data");
       const ready = j.chapters_ready || {};
@@ -1031,6 +1167,9 @@
         startBtn.disabled = !hasData || busy;
         startBtn.title = hasData ? "按以上大纲生成分章 Markdown" : "请先上传基础资料";
       }
+      const forceBtn = $("#btnForceGen");
+      forceBtn.classList.toggle("hidden", cnt === 0);
+      forceBtn.disabled = !hasData || busy;
       // 工作台标题条「汇总 Word 报告」：需 12 章分章就绪且缓存未失效
       const dxDisabled = busy || !hasData || stale || cnt < 12;
       const ab = $("#btnAssemble");
@@ -1184,48 +1323,126 @@
     loadAllSections();
   }
 
-  // ---- 完整报告合成后的状态提示（v85 / 技能调用情况，显示于纸面上方） ----
+  // 汇总导出后复用项目诊断，避免重复插入状态提示。
   async function renderResult(j) {
     setResultLinks(j);
     await refreshChapterListFromProject();
-
-    const note = $("#v85Note");
-    if (j.v85_ok === true) {
-      note.className = "v85-note ok";
-      note.textContent = "✔ 运行速度 V85 计算成功：第 4 章协调性评价与第 12 章附表已按 JTG B05—2015 附录 B.4 自动生成。";
-    } else if (j.v85_ok === false) {
-      note.className = "v85-note warn";
-      note.textContent = "⚠ 运行速度计算未完成：" + (j.v85_error || "未知原因")
-        + "。第 4 章/第 12 章已留占位，请补充上传转角表与纵坡竖曲线表（xlsx）后重新生成。";
-    } else {
-      note.className = "v85-note";
-      note.textContent = "";
-    }
-    // 技能调用状态
-    const skillBox = document.createElement("div");
-    if (j.skills_used && j.skills_used.length) {
-      skillBox.className = "v85-note ok";
-      skillBox.textContent = "🧩 已调用分章技能：第 " + j.skills_used.join("、") + " 章（路线/路侧/桥梁/隧道/平面交叉/交通工程设施）。";
-    } else {
-      skillBox.className = "v85-note warn";
-      skillBox.textContent = "🧩 未调用分章技能，相关章节由内置模型生成。";
-    }
-    note.parentNode.insertBefore(skillBox, note.nextSibling);
-    if (j.skills_failed && j.skills_failed.length) {
-      const warn = document.createElement("div");
-      warn.className = "v85-note warn";
-      let msg = "⚠ 以下章节技能执行失败（已回退内置生成）：第 " + j.skills_failed.join("、") + " 章。";
-      if (j.skills_failed_msgs && Object.keys(j.skills_failed_msgs).length) {
-        msg += "\n\n失败原因：";
-        for (const [n, e] of Object.entries(j.skills_failed_msgs)) {
-          msg += "\n• 第 " + n + " 章：" + e;
-        }
-      }
-      warn.style.whiteSpace = "pre-line";
-      warn.textContent = msg;
-      note.parentNode.insertBefore(warn, note.nextSibling);
-    }
     refreshWordCount();
+  }
+
+  function updateChecks(st) {
+    projectStatus = st;
+    renderPrecheck();
+    renderReview();
+  }
+
+  function renderPrecheck() {
+    if (!projectStatus) return;
+    const st = projectStatus;
+    const form = collectForm();
+    const parsed = st.parse_failed ? {} : (st.parse || {});
+    const dataFiles = Object.keys(st.files || {}).filter((n) => st.files[n].category === "data");
+    const rows = [];
+    const row = (label, detail, warn = false) => rows.push('<li' + (warn ? ' class="check-warn"' : '')
+      + '><b>' + esc(label) + '</b>：' + esc(detail) + '</li>');
+    const value = (key) => form[key] || parsed[key];
+    const source = (key) => form[key] ? "表单" : "解析";
+    row("基础资料", dataFiles.length ? "已上传 " + dataFiles.length + " 份" : "尚未上传，上传后可生成章节", !dataFiles.length);
+    if (st.parse_failed) row("解析异常", "文件已保存，但本次解析失败，请检查文件格式并重新上传", true);
+    else if (dataFiles.length && !st.parse) row("解析摘要", "当前会话尚无识别记录，可重新上传资料刷新", true);
+    const unsupported = dataFiles.filter((n) => !/\.(docx|xlsx)$/i.test(n));
+    if (unsupported.length) row("格式待处理", unsupported.join("、") + "；自动提取目前支持 docx / xlsx，请转换或人工补充", true);
+    [
+      ["project_name", "项目名称", "缺失，请填写项目名称"],
+      ["design_speed", "设计速度", "未填写且未识别，生成时可能采用默认值，请核实"],
+      ["road_class", "公路等级", "未填写且未识别，请补充核实"],
+    ].forEach(([key, label, hint]) => row(label, value(key) ? String(value(key)) + "（" + source(key) + "）" : hint, !value(key)));
+    const extent = ["route_length", "end_stake"].filter((key) => value(key));
+    row("路线范围", extent.length ? extent.map((key) => (key === "route_length" ? "全长 " : "终点 ") + value(key) + "（" + source(key) + "）").join("；")
+      : "未识别全长或终点桩号，V85 无法确定计算范围，请补充", !extent.length);
+    const hasPlan = Array.isArray(parsed.plan_sheets) && parsed.plan_sheets.length > 0;
+    const hasGrade = Array.isArray(parsed.grade_sheets) && parsed.grade_sheets.length > 0;
+    row("V85 输入", (hasPlan ? "已识别直线曲线转角表" : "未识别直线曲线转角表") + "；"
+      + (hasGrade ? "已识别纵坡竖曲线表" : "未识别纵坡竖曲线表")
+      + ((!hasPlan || !hasGrade) ? "。影响第 4、12 章，请上传对应 xlsx 并核对文件名" : "。实际计算结论将在生成后显示"), !hasPlan || !hasGrade);
+    row("构造物与交叉", [["bridges", "桥梁"], ["tunnels", "隧道"], ["junctions", "平交"]]
+      .map(([key, label]) => label + (Number(parsed[key]) > 0 ? "已识别 " + parsed[key] + " 条" : "未识别出明细"))
+      .join("；") + "。请按项目实际情况确认，未识别不代表项目没有该设施");
+    const ready = Object.values(st.chapters_ready || {}).some((c) => c.ok);
+    if (ready && st.chapters_stale) row("章节已过期", "上传资料发生变化，请重新生成分章后汇总报告", true);
+    if (ready && Object.keys(form).some((key) => String(form[key] || "") !== String((st.form || {})[key] || ""))) {
+      row("表单已调整", "当前表单与上次生成记录不同；现有章节仍对应上次生成的信息", true);
+    }
+    const html = '<p class="check-hint">按当前资料识别情况提示缺项；各专业资料仍需结合项目范围确认。</p><ul class="check-list">' + rows.join("") + '</ul>';
+    ["#setupCheck", "#outlineCheck"].forEach((id) => { $(id).innerHTML = html; });
+  }
+
+  function renderReview() {
+    const st = projectStatus;
+    const list = $("#reviewList");
+    list.innerHTML = "";
+    const ready = st.chapters_ready || {};
+    const nos = Object.keys(ready).filter((key) => ready[key].ok).map(Number).sort((a, b) => a - b);
+    const items = [];
+    const add = (title, detail, chapters) => items.push({ title, detail, chapters });
+    const failed = (st.skills_failed || []).map(Number);
+    const consGroups = new Map();
+    let diagnosed = 0, checked = 0;
+    if (st.status !== "generating") nos.forEach((no) => {
+      const c = ready[String(no)];
+      if (failed.includes(no)) add("第 " + no + " 章 · 内置生成待复核",
+        (st.skills_failed_msgs || {})[String(no)] || "分章技能未完成，已使用内置引擎生成，请复核内容完整性", [no]);
+      const missing = c.review_missing;
+      if (missing) {
+        diagnosed++;
+        if (missing.placeholders || (missing.notes || []).length || missing.has_list) add("第 " + no + " 章 · 资料待补核实",
+          [(missing.notes || []).join("；"), missing.placeholders ? "含 " + missing.placeholders + " 个问号标记，请对照原文核实" : "",
+            missing.has_list ? "章内含待补清单" : ""].filter(Boolean).join("；"), [no]);
+      }
+      const cons = c.review_consistency;
+      if (cons && (cons.status === "passed" || cons.status === "failed")) checked++;
+      if (cons && cons.status !== "passed") {
+        const key = (no <= 3 ? "1–3" : String(no)) + ":" + cons.status;
+        if (!consGroups.has(key)) consGroups.set(key, { cons, chapters: [] });
+        consGroups.get(key).chapters.push(no);
+      }
+      if (no === 4 || no === 12) {
+        const v85 = c.review_v85 || { ok: st.v85_ok, error: st.v85_error };
+        if (v85.ok === false) add("第 " + no + " 章 · V85 未完成", v85.error || "请核对转角表、纵坡表及路线范围后重新生成", [no]);
+        else if (v85.ok == null) add("第 " + no + " 章 · 缺少 V85 诊断记录", "当前会话未保存计算状态，请核查本章或重新生成", [no]);
+      }
+    });
+    consGroups.forEach(({ cons, chapters }) => add("第 " + chapters.join("、") + " 章 · "
+      + (cons.status === "outdated" ? "MDSS 校验已过期" : "MDSS 存在差异"),
+      cons.status === "outdated" ? "内容已编辑或重新生成，原校验结果不再代表当前内容，请人工复核或整本重新生成"
+        : (cons.detail || "与基准样例存在差异，请结合本项目资料核实"), chapters));
+    items.forEach((item) => {
+      const li = document.createElement("li");
+      const title = document.createElement("b");
+      title.textContent = item.title;
+      const detail = document.createElement("p");
+      detail.textContent = item.detail;
+      li.append(title, detail);
+      item.chapters.forEach((no) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "check-link";
+        btn.textContent = "查看第 " + no + " 章";
+        btn.title = "打开第 " + no + " 章正文并展开待核查清单";
+        btn.addEventListener("click", () => openChapterFromCheck(no));
+        li.appendChild(btn);
+      });
+      list.appendChild(li);
+    });
+    $("#reviewCount").textContent = items.length + " 项";
+    $("#reviewStatus").textContent = st.status === "generating" ? "正在生成，完成后更新核查清单。"
+      : (st.chapters_stale && nos.length ? "资料已更新：以下为上次章节的核查记录，重新生成后刷新。" : "")
+        + "已生成 " + nos.length + "/12 章，待补项诊断覆盖 " + diagnosed + "/" + nos.length
+        + " 章，MDSS 有效记录 " + checked + "/" + nos.length + " 章。"
+        + (diagnosed < nos.length ? "旧会话或部分章节缺少诊断记录，可重新生成补齐。" : "")
+        + (checked < nos.length ? "缺失或过期的校验记录需人工复核。" : "")
+        + (!items.length && nos.length ? "当前已记录检查未发现待核查项。" : "")
+        + "清单用于辅助审核，V85 计算完成也需复核专业结论。";
   }
 
   // ============ U3 纸面文档：预览 ↔ 编辑双态 ============
@@ -1318,9 +1535,9 @@
         const el = document.getElementById(anchor);
         if (el) { el.scrollIntoView({ behavior: "smooth", block: "start" }); return; }
       }
-      // 滚动定位需扣除 sticky 顶栏+标题条高度，避免纸面标题被遮挡
-      const top = $("#workspace").getBoundingClientRect().top + window.scrollY - 116;
-      window.scrollTo({ top: top > 0 ? top : 0, behavior: "smooth" });
+      // 将当前章节标题滚到视口内；工作台上方包含较长核查清单，不能以工作台容器为定位点。
+      const paperTop = $("#paperTitle").getBoundingClientRect().top + window.scrollY - 150;
+      window.scrollTo({ top: paperTop > 0 ? paperTop : 0, behavior: "smooth" });
     } catch (e) {
       alert("打开章节失败：" + e.message);
     }

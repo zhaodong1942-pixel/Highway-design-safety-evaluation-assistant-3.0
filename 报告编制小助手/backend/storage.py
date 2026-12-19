@@ -5,6 +5,7 @@ import json
 import shutil
 import threading
 import uuid
+import re
 import time
 
 from config import DATA_DIR, UPLOAD_SUBDIRS
@@ -146,9 +147,86 @@ def list_projects():
             "status": meta.get("status"),
             "project_name": meta.get("project_name", ""),
             "files": list(meta.get("files", {}).keys()),
+            "version_count": len(meta.get("output_versions", []) or []),
+            "latest_output": bool(meta.get("output")),
         })
     out.sort(key=lambda x: x.get("created", 0), reverse=True)
     return out
+def list_versions(pid):
+    """返回成果版本摘要；旧会话没有版本目录时返回空列表。"""
+    meta = get_meta(pid) or {}
+    out = []
+    for item in meta.get("output_versions", []) or []:
+        files = {}
+        for kind, path in (item.get("files") or {}).items():
+            if path and os.path.exists(path):
+                files[kind] = os.path.basename(path)
+        out.append({"id": item.get("id", ""), "created": item.get("created"),
+                    "label": item.get("label", ""),
+                    "template_mode": item.get("template_mode", ""),
+                    "files": files})
+    return out
+
+
+def snapshot_output(pid, output, label=""):
+    """保存当前成果的只读副本，供历史版本下载。"""
+    root = project_root(pid)
+    version_id = "v" + time.strftime("%Y%m%d%H%M%S") + "_" + uuid.uuid4().hex[:6]
+    version_dir = os.path.join(root, "output", "versions", version_id)
+    os.makedirs(version_dir, exist_ok=True)
+    files = {}
+    for kind in ("docx", "full_md", "zip"):
+        src = (output or {}).get(kind)
+        if not src or not os.path.isfile(src):
+            continue
+        dest = os.path.join(version_dir, os.path.basename(src))
+        shutil.copy2(src, dest)
+        files[kind] = dest
+    if not files:
+        shutil.rmtree(version_dir, ignore_errors=True)
+        return None
+    item = {"id": version_id, "created": time.time(), "label": label,
+            "template_mode": (output or {}).get("template_mode", ""), "files": files}
+    with _META_LOCK:
+        meta = get_meta(pid) or {}
+        versions = meta.get("output_versions", []) or []
+        versions.append(item)
+        meta["output_versions"] = versions[-20:]
+        _save_meta(root, meta)
+    return {"id": version_id, "created": item["created"], "label": label,
+            "template_mode": item["template_mode"],
+            "files": {k: os.path.basename(v) for k, v in files.items()}}
+
+
+def figure_review(ready):
+    """统计章节中可替换的附图和仍为占位说明的附图。"""
+    image_re = re.compile(r"!\[([^\]]*)\]\(([^)]+)\)")
+    caption_re = re.compile(r"\*\*([^*]*随文附图[^*]*)\*\*")
+    generated, missing, captions = [], [], []
+    for key, entry in (ready or {}).items():
+        if not entry or not entry.get("ok") or not entry.get("path"):
+            continue
+        try:
+            text = open(entry["path"], encoding="utf-8").read()
+        except (OSError, UnicodeError):
+            continue
+        refs = list(image_re.finditer(text))
+        ref_titles = {m.group(1).strip() for m in refs}
+        for m in refs:
+            rel = m.group(2).strip()
+            path = rel if os.path.isabs(rel) else os.path.join(os.path.dirname(entry["path"]), rel)
+            record = {"no": int(key), "title": m.group(1).strip(), "file": os.path.basename(path)}
+            if os.path.isfile(path):
+                generated.append(record)
+            else:
+                missing.append(record)
+        for m in caption_re.finditer(text):
+            title = m.group(1).strip()
+            captions.append({"no": int(key), "title": title})
+            if title not in ref_titles and not any(x["title"] == title for x in missing):
+                missing.append({"no": int(key), "title": title, "file": ""})
+    return {"caption_count": len(captions), "generated_count": len(generated),
+            "missing_count": len(missing), "generated": generated, "missing": missing[:30]}
 
 
 # ============================================================
@@ -168,8 +246,54 @@ def get_chapters_ready(pid):
     return ready, stale, upload_version
 
 
-def set_chapters_ready(pid, results, upload_version=None):
-    """写分章状态缓存（results: [{no, title, md, path, skill}]），并记录生成时的上传版本"""
+def review_missing(md):
+    """汇总章节中已标注的待补参数和占位符，供工作台核查。"""
+    notes = []
+    for line in md.splitlines():
+        match = re.search(r"(?:本节含待补充参数|待补(?:数据)?清单)[：:]\s*(.+)", line)
+        if match:
+            note = match[1].split("（请根据", 1)[0].split("（缺失字段", 1)[0].strip()
+            if note and note not in notes:
+                notes.append(note)
+        if len(notes) == 3:
+            break
+    return {
+        "placeholders": md.count("？"),
+        "notes": [note[:240] for note in notes],
+        "has_list": bool(re.search(r"^\s*(?:#{1,6}\s+|\*\*).*?待补(?:数据)?清单", md, re.M)),
+    }
+
+
+def review_consistency(result):
+    """保存校验结论和少量差异摘要，避免在项目轮询时读报告。"""
+    if not result or result.get("ok") is None:
+        return None
+    if result["ok"]:
+        return {"status": "passed"}
+    details = []
+    if result.get("report"):
+        try:
+            with open(result["report"], encoding="utf-8") as f:
+                for line in f:
+                    if line.startswith("| 高 |"):
+                        details.append(line.strip().strip("|").split("|", 2)[-1].strip()[:240])
+                    if len(details) == 3:
+                        break
+        except (OSError, UnicodeError):
+            pass
+    return {"status": "failed", "detail": "；".join(details) or (result.get("error") or "")[:400]}
+
+
+def invalidate_consistency(ready, no):
+    """第 1–3 章合并校验，其中一章变更会让整组校验过期。"""
+    for n in (1, 2, 3) if no <= 3 else (no,):
+        entry = ready.get(str(n))
+        if entry and entry.get("review_consistency"):
+            entry["review_consistency"] = {"status": "outdated"}
+
+
+def set_chapters_ready(pid, results, upload_version=None, v85=None):
+    """写分章状态和核查摘要，并记录生成时的上传版本。"""
     with _META_LOCK:
         meta = get_meta(pid) or {}
         if upload_version is None:
@@ -185,7 +309,11 @@ def set_chapters_ready(pid, results, upload_version=None):
                 "title": r.get("title", ""),
                 "skill": bool(r.get("skill")),
                 "gen_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+                "review_missing": review_missing(r.get("md") or ""),
+                "review_consistency": review_consistency(r.get("consistency")),
             }
+            if v85 is not None and no in ("4", "12"):
+                ready[no]["review_v85"] = v85
         meta["chapters_ready"] = ready
         meta["chapters_version"] = upload_version
         _save_meta(project_root(pid), meta)

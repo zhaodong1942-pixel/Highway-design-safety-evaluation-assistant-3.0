@@ -19,8 +19,8 @@
       </div>
       <div class="topbar-right">
         <button type="button" class="btn-ghost hidden" id="btnEnterWs">文档工作台</button>
-        <button type="button" class="btn-ghost" id="btnPrefOpen"
-                title="排版偏好与图表主题色（预览即生效）">个性化</button>
+        <button type="button" class="btn-ghost" id="btnHistory" title="查看本机已保存的项目会话和成果版本">历史项目</button>
+        <button type="button" class="btn-ghost" id="btnPrefOpen" title="排版偏好与图表主题色（预览即生效）">个性化</button>
         <button type="button" class="btn-ghost" id="btnNewSession"
                 title="新建空白会话；当前会话及其成果仍保留在服务端，可通过地址栏 ?pid= 找回">新建会话</button>
         <span id="serverDot" class="server-dot" title="服务状态"></span>
@@ -67,7 +67,12 @@
       <ul id="tocTree" class="toc-tree"></ul>
     </aside>
     <section class="paper-wrap">
-      <div id="v85Note" class="v85-note hidden"></div>
+      <details id="reviewPanel" class="check-panel" open>
+        <summary>待核查清单 <span id="reviewCount" class="check-count"></span></summary>
+        <p id="reviewStatus" class="check-hint" role="status"></p>
+        <ul id="reviewList" class="check-list"></ul>
+      </details>
+      <section class="check-panel"><h3>附图与成果版本</h3><div id="figurePanel" role="status"></div><div id="figureGrid" class="figure-grid"></div><ul id="versionList" class="history-versions"></ul></section>
       <div class="paper">
         <div class="paper-head">
           <h1 id="paperTitle" class="paper-title">章节</h1>
@@ -266,6 +271,15 @@
           <p class="upload-summary-title">已上传 <span id="uploadCount">0</span> 份文件：</p>
           <ul id="fileNames" class="file-names"></ul>
         </div>
+        <label class="template-choice"><span>报告模板预设</span>
+          <select id="templatePreset"><option value="auto">自动选择：优先用本项目上传模板</option>
+            <option value="builtin">固定使用内置通用模板</option></select>
+          <small id="templateSource" role="status">正在读取模板来源…</small>
+        </label>
+        <section class="check-panel" aria-labelledby="setupCheckTitle">
+          <h3 id="setupCheckTitle">资料完整性摘要</h3>
+          <div id="setupCheck" role="status">正在读取资料状态…</div>
+        </section>
       </section>
 
       <!-- ========== ③ 生成与汇总（2026-12-02：入口精简为「下一步：生成大纲」，分章生成经大纲页触发，汇总在工作台完成） ========== -->
@@ -306,9 +320,19 @@
             <p class="card-sub" id="outlineSub">报告将按以下章节框架生成分章 Markdown；确认框架后点击「开始生成章节」。</p>
           </div>
         </div>
+        <section class="check-panel" aria-labelledby="outlineCheckTitle">
+          <h3 id="outlineCheckTitle">生成前资料检查</h3>
+          <div id="outlineCheck" role="status">正在读取资料状态…</div>
+        </section>
+        <section class="check-panel outline-summary" aria-label="大纲生成状态">
+          <div id="outlineSummary" class="outline-summary-line" role="status"></div>
+          <ul id="outlineRiskList" class="outline-risk-list"></ul>
+        </section>
         <ul id="outlineTree" class="outline-tree"></ul>
         <div class="form-actions outline-actions">
           <button type="button" class="btn-secondary" id="btnOutlineBack">返回修改信息</button>
+          <button type="button" class="btn-secondary hidden" id="btnForceGen"
+                  title="覆盖现有章节及人工编辑，重新生成并更新核查记录">重新生成全部章节</button>
           <button type="button" class="btn-primary" id="btnStartGen"
                   title="按以上大纲生成分章 Markdown">开始生成章节</button>
         </div>
@@ -331,6 +355,14 @@
         <p class="pref-note">设置保存于本浏览器，随时可改；对预览排版与配色即时生效，Word 导出仍按报告模板格式。</p>
       </div>
     </div>
+  </div>
+
+  <div id="historyOverlay" class="pref-overlay hidden">
+    <section class="pref-modal history-modal" role="dialog" aria-modal="true" aria-labelledby="historyTitle">
+      <header class="pref-head"><h3 id="historyTitle">本地项目与成果版本</h3>
+        <button type="button" class="pref-close" id="btnHistoryClose" aria-label="关闭">✕</button></header>
+      <div class="pref-body"><p id="historyStatus" class="check-hint">载入项目历史…</p><ul id="historyList" class="history-list"></ul></div>
+    </section>
   </div>
 
   <!-- 选择正文悬浮操作条（2026-12-03 新增，对齐商鞍AI「选择正文」交互）：

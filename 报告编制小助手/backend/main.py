@@ -5,6 +5,7 @@
 """
 import json
 import os
+import re
 import sys
 import threading
 import time
@@ -76,7 +77,12 @@ def _resolve_template_path(pid):
     系统内置默认模板由 config.DEFAULT_TEMPLATE 指向 02通用模板 下的最新通用模版，
     确保其本身始终为最新版即可（无需上传即可享受最新内置模板）。
     """
-    up_tpl = storage.list_uploads(pid, "template")
+    meta = storage.get_meta(pid) or {}
+    preset = meta.get("template_preset", "auto")
+    if preset == "builtin":
+        up_tpl = {}
+    else:
+        up_tpl = storage.list_uploads(pid, "template")
     if up_tpl:
         path = list(up_tpl.values())[0]["path"]
     else:
@@ -84,6 +90,61 @@ def _resolve_template_path(pid):
         path = DEFAULT_TEMPLATE if os.path.exists(DEFAULT_TEMPLATE) else None
     print("[模板解析] 实际选用模板(上传优先): %s" % (path or "无"))
     return path
+
+
+def _template_source(pid):
+    meta = storage.get_meta(pid) or {}
+    preset = meta.get("template_preset", "auto")
+    uploaded = storage.list_uploads(pid, "template")
+    if preset != "builtin" and uploaded:
+        return {"mode": "uploaded", "name": os.path.basename(next(iter(uploaded.values()))["path"])}
+    from config import DEFAULT_TEMPLATE
+    if os.path.isfile(DEFAULT_TEMPLATE):
+        return {"mode": "builtin", "name": os.path.basename(DEFAULT_TEMPLATE)}
+    return {"mode": "none", "name": "未找到可用模板，汇总时将使用内置文档构建"}
+
+
+@app.post("/api/template_preset")
+def set_template_preset(pid: str = Form(..., pattern=_PID_PATTERN), preset: str = Form(...)):
+    if preset not in ("auto", "builtin"):
+        return JSONResponse({"error": "模板预设仅支持 auto 或 builtin"}, status_code=400)
+    if not storage.get_meta(pid):
+        return JSONResponse({"error": "项目会话不存在"}, status_code=404)
+    storage.set_meta(pid, template_preset=preset)
+    return {"status": "ok", "template_preset": preset, "template_source": _template_source(pid)}
+
+
+@app.get("/api/project/{pid}/versions")
+def project_versions(pid: str = Path(..., pattern=_PID_PATTERN)):
+    if not storage.get_meta(pid):
+        return JSONResponse({"error": "项目会话不存在"}, status_code=404)
+    return {"versions": storage.list_versions(pid)}
+
+
+@app.get("/api/version/{pid}/{version_id}")
+def download_version(pid: str = Path(..., pattern=_PID_PATTERN),
+                     version_id: str = Path(..., pattern=r"^v[0-9]{14}_[a-f0-9]{6}$"),
+                     kind: str = "docx"):
+    if kind not in ("docx", "full_md", "zip"):
+        return JSONResponse({"error": "版本文件类型无效"}, status_code=400)
+    meta = storage.get_meta(pid)
+    if not meta:
+        return JSONResponse({"error": "项目会话不存在"}, status_code=404)
+    version = next((v for v in meta.get("output_versions", []) or [] if v.get("id") == version_id), None)
+    path = (version or {}).get("files", {}).get(kind)
+    if not path or not os.path.isfile(path):
+        return JSONResponse({"error": "历史成果文件不存在"}, status_code=404)
+    return FileResponse(path, filename=os.path.basename(path))
+
+
+@app.get("/api/figure/{pid}/{filename}")
+def download_figure(pid: str = Path(..., pattern=_PID_PATTERN), filename: str = Path(...)):
+    if not re.fullmatch(r"[\w.\-]{1,180}\.png", filename, re.I):
+        return JSONResponse({"error": "图片名称无效"}, status_code=400)
+    path = os.path.join(storage.project_root(pid), "md", filename)
+    if not os.path.isfile(path):
+        return JSONResponse({"error": "附图不存在，请先生成分章"}, status_code=404)
+    return FileResponse(path, media_type="image/png", filename=filename)
 
 
 # ---------------- 项目会话 ----------------
@@ -98,25 +159,30 @@ def project_status(pid: str = Path(..., pattern=_PID_PATTERN)):
     meta = storage.get_meta(pid)
     if not meta:
         return JSONResponse({"error": "项目会话不存在"}, status_code=404)
-    ready, stale, upver = storage.get_chapters_ready(pid)
+    ready = meta.get("chapters_ready", {})
+    upver = meta.get("upload_version", 0)
+    stale = meta.get("chapters_version", -1) != upver
     return {
         "pid": pid,
         "status": meta.get("status"),
         "project_name": meta.get("project_name", ""),
-        "files": storage.list_uploads(pid),
+        "template_preset": meta.get("template_preset", "auto"),
+        "template_source": _template_source(pid),
+        "figures": storage.figure_review(ready),
+        "output_versions": storage.list_versions(pid),
+        "files": meta.get("files", {}),
         "parse": meta.get("parse"),
+        "parse_failed": meta.get("parse_failed", False),
+        "v85_ok": meta.get("v85_ok"),
+        "v85_error": meta.get("v85_error"),
         "output": meta.get("output"),
         "chapters_ready": ready,
         "chapters_stale": stale,
         "upload_version": upver,
         "progress": meta.get("progress", ""),
         "progress_ratio": meta.get("progress_ratio", 0),
-        # 会话续用：前端载入历史会话时回填表单（增量字段，旧会话无 form → {}）
         "form": meta.get("form") or {},
-        # 技能失败章上报（P0-2，增量字段）：分章/单章流程写 meta 顶层；
-        # 整本流程回退读 output（旧会话两处皆无 → 空值，不报错）
-        "skills_failed": meta.get("skills_failed",
-                                  (meta.get("output") or {}).get("skills_failed", [])),
+        "skills_failed": meta.get("skills_failed", (meta.get("output") or {}).get("skills_failed", [])),
         "skills_failed_msgs": meta.get("skills_failed_msgs", {}),
     }
 
@@ -124,6 +190,7 @@ def project_status(pid: str = Path(..., pattern=_PID_PATTERN)):
 @app.get("/api/projects")
 def list_projects():
     return {"projects": storage.list_projects()}
+
 
 
 # ---------------- 文件上传 ----------------
@@ -148,6 +215,7 @@ async def upload_files(pid: str = Form(..., pattern=_PID_PATTERN), category: str
             parse_result = _run_parse(pid)
         except Exception:
             parse_error = traceback.format_exc(limit=3)
+            storage.set_meta(pid, parse=None, parse_failed=True)
             traceback.print_exc()
     return {"saved": saved, "parse": parse_result, "parse_error": parse_error}
 
@@ -162,7 +230,7 @@ def _run_parse(pid):
     for key in ("bridges", "tunnels", "junctions"):
         if key in summary:
             summary[key] = len(summary[key])
-    storage.set_meta(pid, parse=summary)
+    storage.set_meta(pid, parse=summary, parse_failed=False)
     return summary
 
 
@@ -187,6 +255,7 @@ def delete_upload(pid: str = Form(..., pattern=_PID_PATTERN), filename: str = Fo
             parse_result = _run_parse(pid)
         except Exception:
             parse_error = traceback.format_exc(limit=3)
+            storage.set_meta(pid, parse=None, parse_failed=True)
             traceback.print_exc()
     return {"deleted": filename, "category": entry.get("category"),
             "parse": parse_result, "parse_error": parse_error}
@@ -227,6 +296,10 @@ def _prepare_context(pid, form):
         v85_result["error"] = "未上传直线曲线转角表或纵坡竖曲线表（xlsx）"
     data["_v85"] = v85_result
     return files, data, v85_result, root, md_dir, out_dir, skill_dir
+
+def _v85_review(result):
+    return {"ok": result.get("ok"), "error": result.get("error")}
+
 
 
 # ---------------- 生成并发保护 ----------------
@@ -282,6 +355,7 @@ def generate(pid: str = Form(..., pattern=_PID_PATTERN), form_json: str = Form("
         return JSONResponse({"error": "该项目正在生成中，请等待当前任务完成后再试"},
                             status_code=409)
     try:
+        upload_version = (storage.get_meta(pid) or {}).get("upload_version", 0)
         # 1+2. 解析表单、提取基础数据、V85 计算（两阶段共用）
         progress("解析基础资料…", 0.15)
         files, data, v85_result, root, md_dir, out_dir, skill_dir = _prepare_context(pid, form)
@@ -356,15 +430,17 @@ def generate(pid: str = Form(..., pattern=_PID_PATTERN), form_json: str = Form("
             docx_gen.markdown_to_docx(full_text, docx_path, project_title=project_name)
 
         # 缓存分章状态（供两阶段"完整报告"按钮复用，避免重复计算）
-        storage.set_chapters_ready(pid, ch_results)
+        storage.set_chapters_ready(pid, ch_results, upload_version, v85=_v85_review(v85_result))
         storage.set_meta(pid, status="done", project_name=project_name, form=form,
                          v85_ok=v85_result.get("ok"), v85_error=v85_result.get("error"),
+                         skills_failed=skill_failed, skills_failed_msgs=skill_failed_msgs,
                          output={"docx": docx_path, "full_md": full_md,
                                  "chapters": [c["file"] for c in ch_results],
                                  "skills_used": skill_used,
                                  "skills_failed": skill_failed,
                                  "consistency": consistency,
                                  "template_mode": "template" if used_template else "from_scratch"})
+        output_version = storage.snapshot_output(pid, storage.get_meta(pid).get("output"), project_name)
         return {
             "status": "done",
             "docx": docx_path,
@@ -377,6 +453,7 @@ def generate(pid: str = Form(..., pattern=_PID_PATTERN), form_json: str = Form("
             "skills_failed_msgs": skill_failed_msgs,
             "consistency": consistency,
             "template_mode": "template" if used_template else "from_scratch",
+            "output_version": output_version,
         }
     except Exception:
         traceback.print_exc()
@@ -384,13 +461,6 @@ def generate(pid: str = Form(..., pattern=_PID_PATTERN), form_json: str = Form("
         return JSONResponse({"error": "生成失败：%s" % traceback.format_exc(limit=3)}, status_code=500)
     finally:
         lock.release()
-
-
-# ---------------- 两阶段生成：分章 Markdown（阶段1） ----------------
-# 分章生成任务化（P0-1 2026-11-30）：改为后台线程执行，HTTP 请求立即返回
-# {"status":"started"}，前端改为轮询 GET /api/project/{pid} 消费已有的
-# progress/progress_ratio 字段驱动进度条。
-# _GENERATING_PIDS 记录正在后台生成分章的 pid，防止同一 pid 重复提交
 # （重复提交返回 409 busy）。
 _GENERATING_PIDS = set()
 _GENERATING_PIDS_GUARD = threading.Lock()
@@ -462,13 +532,14 @@ def _generate_chapters_task(pid, form):
 
         try:
             storage.set_meta(pid, status="generating")
+            upload_version = (storage.get_meta(pid) or {}).get("upload_version", 0)
             progress("解析基础资料…", 0.15)
             files, data, v85_result, root, md_dir, out_dir, skill_dir = _prepare_context(pid, form)
             progress("逐章生成 md（调用分章技能）…", 0.6)
             ch_results = chapters.generate_all(
                 data.get("project_name", ""), data, form, v85_result, md_dir,
                 progress, files=files, skill_work_dir=skill_dir)
-            ready = storage.set_chapters_ready(pid, ch_results)
+            storage.set_chapters_ready(pid, ch_results, upload_version, v85=_v85_review(v85_result))
             # 顶层技能上报（P0-2）：供 /api/project/{pid} 轮询时给失败章红色高亮
             # 并展示原因；口径同 /api/generate（仅 5~11 章）
             skill_failed = [c["no"] for c in ch_results
@@ -556,23 +627,27 @@ def generate_chapter(pid: str = Form(..., pattern=_PID_PATTERN), no: int = Form(
         path = os.path.join(md_dir, ch["file"])
         with open(path, "w", encoding="utf-8") as f:
             f.write(chapters.number_headings(no, md))
-        # 仅更新 chapters_ready 中该章条目，其余章缓存不动（不改 chapters_version，
-        # 不影响 stale 判定）
+        # 第1~3章共享合并校验；单章重新生成后，原校验不能继续代表当前正文。
+        storage.invalidate_consistency(ready, no)
         ready[str(no)] = {
             "ok": True, "path": path, "size": os.path.getsize(path),
             "title": ch["title"], "skill": False,
             "gen_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "review_missing": storage.review_missing(md),
+            "review_consistency": {"status": "outdated"},
         }
-        storage.set_meta(pid, chapters_ready=ready)
-        # 同步顶层技能上报字段（前端失败章高亮数据源）；口径同 /api/generate：
-        # 仅 5~11 章上报。单章重生成走内置引擎，视为"未调用技能"并注明原因。
+        if no in (4, 12):
+            ready[str(no)]["review_v85"] = _v85_review(v85_result)
+        updates = {"chapters_ready": ready}
+        # 仅 5~11 章上报内置重生成原因，和章节缓存一并更新。
         if no in (5, 6, 7, 8, 9, 10, 11):
             failed = set(meta.get("skills_failed")
                          or (meta.get("output") or {}).get("skills_failed") or [])
             msgs = dict(meta.get("skills_failed_msgs") or {})
             failed.add(no)
             msgs[str(no)] = "内置引擎重新生成（分章技能单章调用为后续 P1，暂未接入）"
-            storage.set_meta(pid, skills_failed=sorted(failed), skills_failed_msgs=msgs)
+            updates.update(skills_failed=sorted(failed), skills_failed_msgs=msgs)
+        storage.set_meta(pid, **updates)
         return {"status": "ok", "no": no, "file": ch["file"],
                 "title": ch["title"], "v85_ok": v85_result.get("ok")}
     except Exception:
@@ -634,6 +709,8 @@ def save_chapter(pid: str = Form(..., pattern=_PID_PATTERN), no: int = Form(...)
     with open(path, "w", encoding="utf-8") as f:
         f.write(content)
     entry["edited"] = True
+    entry["review_missing"] = storage.review_missing(content)
+    storage.invalidate_consistency(ready, no)
     storage.set_meta(pid, chapters_ready=ready)
     return {"status": "ok", "no": no, "file": os.path.basename(path)}
 
@@ -742,7 +819,7 @@ def assemble_docx(pid: str = Form(..., pattern=_PID_PATTERN)):
                                  "chapters": [os.path.basename(p) for p in md_files],
                                  "template_mode": "template" if used_template else "from_scratch"},
                          progress="完整报告已生成", progress_ratio=1.0)
-        # 返回结构化章节 + V85/技能状态（供前端结果区展示，不重新计算）
+        output_version = storage.snapshot_output(pid, storage.get_meta(pid).get("output"), project_name)
         ch_list = [{"no": no, "title": ready[str(no)].get("title", ""),
                     "file": os.path.basename(ready[str(no)]["path"])} for no in range(1, 13)]
         skills_used = [no for no in range(1, 13) if ready[str(no)].get("skill")]
@@ -751,7 +828,8 @@ def assemble_docx(pid: str = Form(..., pattern=_PID_PATTERN)):
                 "chapters": ch_list,
                 "v85_ok": meta.get("v85_ok"), "v85_error": meta.get("v85_error"),
                 "skills_used": skills_used, "skills_failed": skills_failed,
-                "template_mode": "template" if used_template else "from_scratch"}
+                "template_mode": "template" if used_template else "from_scratch",
+                "output_version": output_version}
     except Exception:
         traceback.print_exc()
         storage.set_meta(pid, status="error", progress="完整报告生成失败")
