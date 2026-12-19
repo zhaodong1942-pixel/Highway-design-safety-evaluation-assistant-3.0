@@ -39,9 +39,10 @@
       </div>
       <div class="doc-actions">
         <button type="button" class="btn-ghost toc-toggle" id="btnTocDrawer">目录</button>
+        <button type="button" class="btn-ghost" id="btnCheckOpen" title="扫描已保存章节的一致性、导出风险和题注编号">项目体检 <span id="checkBadge" class="ch-badge hidden"></span></button>
         <button type="button" class="btn-ghost" id="btnBackSetup">编辑项目信息</button>
         <button type="button" class="btn-primary" id="btnAssemble" title="合并 12 章分章并生成完整 DOCX 报告">汇总 Word 报告</button>
-        <!-- 下载入口仅在已有汇总产物时出现（2026-12-04 与「汇总 Word 报告」合并：未产出时不再显示指路占位） -->
+        <!-- 下载入口仅在已有汇总产物时出现 -->
         <a class="btn-ghost hidden" id="dlDocxBar" href="#">下载 Word 报告</a>
       </div>
     </div>
@@ -94,6 +95,18 @@
     </section>
   </div>
 
+  <aside id="checkPanel" class="check-drawer hidden" aria-label="项目体检">
+    <header class="check-drawer-head"><h2>项目体检</h2><button type="button" class="pref-close" id="btnCheckClose" aria-label="关闭">✕</button></header>
+    <p id="checkHead" class="check-hint">检查基于已保存的章节内容。</p>
+    <div id="checkTabs" class="check-tabs" role="tablist">
+      <button type="button" class="check-tab on" data-check-tab="consistency">一致性 <span></span></button>
+      <button type="button" class="check-tab" data-check-tab="preflight">导出体检 <span></span></button>
+      <button type="button" class="check-tab" data-check-tab="caption">题注编号 <span></span></button>
+    </div>
+    <div id="checkList" class="check-issues"></div>
+    <div id="captionActions" class="check-footer hidden"><button type="button" class="btn-secondary" id="btnCaptionApply">应用表类重排</button></div>
+    <footer class="check-footer"><button type="button" class="btn-secondary" id="btnCheckRun">重新运行</button><button type="button" class="btn-ghost" id="btnCheckReset">重置忽略</button></footer>
+  </aside>
   <!-- ========== 生成前态：流程条 + 卡片表单 ========== -->
   <div id="setupView">
     <!-- 流程指示条（对齐「生成→审核编辑→导出」闭环） -->
@@ -379,7 +392,6 @@
     <button type="button" data-ai="rewrite" title="AI 重写：同义润色（数字/桩号/规范引用保持不变），生成后预览确认">重写</button>
     <button type="button" data-ai="expand" title="AI 扩写：适度充实细化，生成后预览确认">扩写</button>
     <button type="button" data-ai="condense" title="AI 缩写：压缩冗长表述保留关键信息，生成后预览确认">缩写</button>
-    <span class="st-sep"></span>
     <button type="button" data-ai="table" title="AI 转表格：把选中段落整理为 Markdown 表格（整段替换，预览态仅支持正文段落）">转表格</button>
     <button type="button" data-ai="flow" title="AI 转流程图：把段落提炼为「步骤一 → 步骤二」文本流程（整段替换，预览态仅支持正文段落）">转流程图</button>
   </div>
@@ -392,7 +404,7 @@
       <div class="ai-lbl">原文</div>
       <div class="ai-orig" id="aiOrig"></div>
       <div class="ai-lbl">AI 生成结果（可再编辑，确认后点「替换」写回；数字与桩号请人工复核）</div>
-      <textarea id="aiResult" rows="6" spellcheck="false"></textarea>
+      <div id="aiRisk" class="ai-risk hidden" role="status"></div>
       <div class="ai-acts">
         <button type="button" class="btn-secondary" id="aiDiscard">弃用</button>
         <button type="button" class="btn-primary" id="aiApply">替换</button>

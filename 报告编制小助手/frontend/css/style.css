@@ -965,3 +965,28 @@ body {
 }
 .check-link:hover { background: var(--info-bg); }
 .check-link:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+ .review-location-path { display: block; margin: 5px 0 0; color: var(--text-2); font-size: 13px; }
+ .review-location-path + .check-link { margin-top: 4px; }
+/* ===== 项目体检抽屉 ===== */
+.check-drawer { position: fixed; top: 48px; right: 0; bottom: 0; z-index: 180; width: min(500px, calc(100vw - 24px)); overflow: auto; padding: 18px; background: var(--card); border-left: 1px solid var(--border); box-shadow: -8px 0 28px rgba(20,40,60,.14); }
+.check-drawer-head { display:flex; align-items:center; justify-content:space-between; gap:12px; border-bottom:1px solid var(--border); padding-bottom:10px; }
+.check-drawer-head h2 { font-size:17px; }
+.check-tabs { display:flex; gap:4px; margin:12px 0; border-bottom:1px solid var(--border); }
+.check-tab { border:0; border-bottom:2px solid transparent; background:transparent; color:var(--text-2); padding:8px 9px; font:inherit; font-size:13px; cursor:pointer; }
+.check-tab.on { color:var(--primary); border-bottom-color:var(--primary); font-weight:650; }
+.check-tab span { margin-left:3px; font-size:11px; }
+.check-issues { display:flex; flex-direction:column; gap:8px; }
+.check-issue { border:1px solid var(--border); border-left:4px solid var(--border-2); border-radius:7px; padding:9px 10px; background:#fff; }
+.check-issue.error { border-left-color:#d9534f; }
+.check-issue.warning { border-left-color:#d99b2b; }
+.check-issue.info { border-left-color:#8094a8; }
+.check-issue-meta { color:var(--text-2); font-size:11px; margin-bottom:3px; }
+.check-issue-msg { font-size:13px; line-height:1.55; }
+.check-issue-snippet { margin-top:4px; padding:4px 6px; color:var(--text-2); background:#f6f8fb; border-radius:4px; font:12px/1.5 Consolas,monospace; white-space:pre-wrap; overflow-wrap:anywhere; }
+.check-issue-actions { display:flex; gap:6px; margin-top:6px; }
+.check-issue-actions button { border:1px solid var(--border-2); border-radius:5px; background:#fff; padding:3px 7px; color:var(--primary-2); font:12px inherit; cursor:pointer; }
+.check-footer { display:flex; justify-content:flex-end; gap:8px; padding-top:12px; margin-top:12px; border-top:1px solid var(--border); }
+.check-empty { padding:28px 10px; text-align:center; color:var(--green); }
+.issue-flash { animation: issue-flash 1.2s ease-out; }
+@keyframes issue-flash { 0%,35% { background:#fff0b8; box-shadow:0 0 0 5px rgba(217,155,43,.24); } 100% { background:transparent; box-shadow:none; } }
+.check-drawer ~ * { }

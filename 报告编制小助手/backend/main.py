@@ -23,6 +23,7 @@ import uvicorn
 from config import FRONTEND_DIR, HOST, PORT
 import storage
 import ai_edit
+import checker
 from engine import data_model, chapters
 from engine.calcs import run_v85
 from generator import md_gen, docx_gen
@@ -110,7 +111,7 @@ def set_template_preset(pid: str = Form(..., pattern=_PID_PATTERN), preset: str 
         return JSONResponse({"error": "模板预设仅支持 auto 或 builtin"}, status_code=400)
     if not storage.get_meta(pid):
         return JSONResponse({"error": "项目会话不存在"}, status_code=404)
-    storage.set_meta(pid, template_preset=preset)
+    storage.touch_project(pid, stage="setup", action="修改模板预设", event_type="template", summary="模板预设已切换为 " + preset, template_preset=preset)
     return {"status": "ok", "template_preset": preset, "template_source": _template_source(pid)}
 
 
@@ -166,6 +167,12 @@ def project_status(pid: str = Path(..., pattern=_PID_PATTERN)):
         "pid": pid,
         "status": meta.get("status"),
         "project_name": meta.get("project_name", ""),
+        "current_stage": meta.get("current_stage", "setup"),
+        "last_action": meta.get("last_action", ""),
+        "updated_at": meta.get("updated_at", meta.get("created")),
+        "last_review_at": meta.get("last_review_at"),
+        "review_summary": meta.get("review_summary"),
+        "events": (meta.get("events") or [])[-20:],
         "template_preset": meta.get("template_preset", "auto"),
         "template_source": _template_source(pid),
         "figures": storage.figure_review(ready),
@@ -190,6 +197,25 @@ def project_status(pid: str = Path(..., pattern=_PID_PATTERN)):
 @app.get("/api/projects")
 def list_projects():
     return {"projects": storage.list_projects()}
+@app.post("/api/check")
+def api_check(pid: str = Form(..., pattern=_PID_PATTERN), kinds: str = Form("consistency,preflight,caption")):
+    """项目体检：只读取 meta 与已保存章节，不调用解析、计算或生成。"""
+    meta = storage.get_meta(pid)
+    if not meta:
+        return JSONResponse({"error": "项目会话不存在"}, status_code=404)
+    if meta.get("status") == "generating" or pid in _GENERATING_PIDS:
+        return JSONResponse({"error": "章节正在生成，请稍后再运行项目体检"}, status_code=409)
+    requested = {item.strip() for item in (kinds or "").split(",") if item.strip()}
+    if requested == {"all"}:
+        requested = set(checker.KINDS)
+    invalid = requested - checker.KINDS
+    if invalid:
+        return JSONResponse({"error": "检查类型无效：" + "、".join(sorted(invalid))}, status_code=400)
+    if not requested:
+        return JSONResponse({"error": "至少指定一种检查类型"}, status_code=400)
+    result = checker.check_project(meta, requested)
+    storage.record_review(pid, result)
+    return result
 
 
 
@@ -216,7 +242,11 @@ async def upload_files(pid: str = Form(..., pattern=_PID_PATTERN), category: str
         except Exception:
             parse_error = traceback.format_exc(limit=3)
             storage.set_meta(pid, parse=None, parse_failed=True)
-            traceback.print_exc()
+    if saved:
+        storage.touch_project(pid, stage="setup", action="上传基础资料", event_type="upload",
+                              summary="上传 %d 个文件" % len(saved),
+                              upload_version=(storage.get_meta(pid) or {}).get("upload_version", 0),
+                              files=[x["filename"] for x in saved])
     return {"saved": saved, "parse": parse_result, "parse_error": parse_error}
 
 
@@ -257,6 +287,10 @@ def delete_upload(pid: str = Form(..., pattern=_PID_PATTERN), filename: str = Fo
             parse_error = traceback.format_exc(limit=3)
             storage.set_meta(pid, parse=None, parse_failed=True)
             traceback.print_exc()
+    storage.touch_project(pid, stage="setup", action="删除上传文件", event_type="delete_upload",
+                          summary="删除上传文件：" + filename,
+                          upload_version=(storage.get_meta(pid) or {}).get("upload_version", 0),
+                          filename=filename)
     return {"deleted": filename, "category": entry.get("category"),
             "parse": parse_result, "parse_error": parse_error}
 
@@ -648,6 +682,8 @@ def generate_chapter(pid: str = Form(..., pattern=_PID_PATTERN), no: int = Form(
             msgs[str(no)] = "内置引擎重新生成（分章技能单章调用为后续 P1，暂未接入）"
             updates.update(skills_failed=sorted(failed), skills_failed_msgs=msgs)
         storage.set_meta(pid, **updates)
+        storage.touch_project(pid, stage="review", action="重生成第%d章" % no, event_type="regenerate_chapter",
+                              summary="第%d章已重新生成" % no, chapter_no=no)
         return {"status": "ok", "no": no, "file": ch["file"],
                 "title": ch["title"], "v85_ok": v85_result.get("ok")}
     except Exception:
@@ -682,7 +718,7 @@ def read_chapter(pid: str = Path(..., pattern=_PID_PATTERN), no: int = 0):
 
 @app.post("/api/save_chapter")
 def save_chapter(pid: str = Form(..., pattern=_PID_PATTERN), no: int = Form(...),
-                 content: str = Form(...)):
+                 content: str = Form(...), expected_hash: str = Form("")):
     """保存单章编辑内容：写回 md 文件（utf-8），chapters_ready[no].edited=True。
 
     导出联动：assemble_docx 本就直接读 md 文件，写回即生效，无需额外处理。
@@ -701,10 +737,13 @@ def save_chapter(pid: str = Form(..., pattern=_PID_PATTERN), no: int = Form(...)
     path = entry["path"]
     if not os.path.exists(path):
         return JSONResponse({"error": "章节文件不存在"}, status_code=404)
-    # 换行规范化（2026-11-30 修）：浏览器 multipart 提交会把 textarea 的 LF 规范化
-    # 为 CRLF，而 Windows 文本模式写入再把每个 \n 写成 \r\n → 磁盘出现 \r\r\n、
-    # 文本模式读回时换行翻倍（每次浏览器保存 md 空行翻倍，并带进导出的 docx）。
-    # 统一归一为 LF 后再写（磁盘与其他生成器一致，仍由文本模式落为 CRLF）。
+    with open(path, encoding="utf-8") as f:
+        current_content = f.read().replace("\r\n", "\n").replace("\r", "\n")
+    if expected_hash:
+        import hashlib
+        current_hash = hashlib.sha256(current_content.encode("utf-8")).hexdigest()
+        if current_hash != expected_hash:
+            return JSONResponse({"error": "章节内容已被其他操作修改，请重新读取正文后再应用 AI 结果", "conflict": True}, status_code=409)
     content = content.replace("\r\n", "\n").replace("\r", "\n")
     with open(path, "w", encoding="utf-8") as f:
         f.write(content)
@@ -712,6 +751,8 @@ def save_chapter(pid: str = Form(..., pattern=_PID_PATTERN), no: int = Form(...)
     entry["review_missing"] = storage.review_missing(content)
     storage.invalidate_consistency(ready, no)
     storage.set_meta(pid, chapters_ready=ready)
+    storage.touch_project(pid, stage="review", action="保存第%d章" % no, event_type="edit_chapter",
+                          summary="第%d章已保存人工编辑" % no, chapter_no=no)
     return {"status": "ok", "no": no, "file": os.path.basename(path)}
 
 
@@ -820,6 +861,11 @@ def assemble_docx(pid: str = Form(..., pattern=_PID_PATTERN)):
                                  "template_mode": "template" if used_template else "from_scratch"},
                          progress="完整报告已生成", progress_ratio=1.0)
         output_version = storage.snapshot_output(pid, storage.get_meta(pid).get("output"), project_name)
+        storage.touch_project(pid, stage="export", action="汇总 Word 报告", event_type="assemble",
+                              summary="已汇总 Word、全文 Markdown 和分章 ZIP",
+                              upload_version=(storage.get_meta(pid) or {}).get("upload_version", 0),
+                              chapters_version=(storage.get_meta(pid) or {}).get("chapters_version", -1),
+                              version_id=(output_version or {}).get("id") if output_version else None)
         ch_list = [{"no": no, "title": ready[str(no)].get("title", ""),
                     "file": os.path.basename(ready[str(no)]["path"])} for no in range(1, 13)]
         skills_used = [no for no in range(1, 13) if ready[str(no)].get("skill")]

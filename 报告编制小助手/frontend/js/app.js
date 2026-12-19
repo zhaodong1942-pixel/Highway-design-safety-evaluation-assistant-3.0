@@ -20,6 +20,9 @@
   let wsChapters = [];          // 最近一次项目状态应用时的章节数组
   const contentCache = {};      // no -> 章节 md 内容（目录树节列表/纸面预览复用）
   const sectionCache = {};      // no -> [{id,text}] 节标题列表（H2/H3，首个标题为章题不计）
+  const reviewLocationCache = {}; // no -> {source, placeholders:[{line,count,path}]}
+  let reviewLocationLoadKey = "";
+  let reviewLocationLoadPromise = null
   const collapsedSet = new Set(); // 目录树中手动收起的章号（默认全部展开，对齐参考页）
   let paperNo = 0;              // 纸面当前打开的章号
   let projectStatus = null;     // 最近的服务端快照，表单变化时仅重算展示
@@ -297,7 +300,8 @@
     const ul = $("#versionList"); ul.innerHTML = "";
     (versions || []).slice().reverse().forEach((v) => {
       const li = document.createElement("li");
-      li.appendChild(document.createTextNode(new Date((v.created || 0) * 1000).toLocaleString("zh-CN") + " · " + (v.label || "报告版本")));
+      const versionMeta = [v.upload_version != null ? "资料v" + v.upload_version : "", v.chapters_version != null ? "章节v" + v.chapters_version : "", v.template_mode || "", v.review_summary ? "体检错误 " + ((v.review_summary.counts || {}).error || 0) : ""].filter(Boolean).join(" · ");
+      li.appendChild(document.createTextNode(new Date((v.created || 0) * 1000).toLocaleString("zh-CN") + " · " + (v.label || "报告版本") + (versionMeta ? " · " + versionMeta : "")));
       [["docx", "Word"], ["full_md", "全文 MD"], ["zip", "分章 ZIP"]].forEach(([kind, label]) => {
         if (!v.files || !v.files[kind]) return;
         const a = document.createElement("a"); a.href = "/api/version/" + encodeURIComponent(pid) + "/" + encodeURIComponent(v.id) + "?kind=" + kind; a.textContent = label; li.appendChild(a);
@@ -305,7 +309,6 @@
       ul.appendChild(li);
     });
   }
-
   function renderFigurePanel(figures) {
     const f = figures || {};
     $("#figurePanel").textContent = f.caption_count
@@ -330,12 +333,13 @@
       projects.forEach((project) => {
         const li = document.createElement("li"); li.className = "history-project";
         const title = document.createElement("b"); title.textContent = project.project_name || "未命名项目";
-        const meta = document.createElement("span"); meta.className = "history-meta"; meta.textContent = new Date((project.created || 0) * 1000).toLocaleString("zh-CN") + " · " + project.status + " · " + (project.version_count || 0) + " 个版本";
+        const review = project.review_summary && project.review_summary.counts ? " · 体检错误 " + (project.review_summary.counts.error || 0) : "";
+        const meta = document.createElement("span"); meta.className = "history-meta"; meta.textContent = new Date((project.updated_at || project.created || 0) * 1000).toLocaleString("zh-CN") + " · " + (project.current_stage || project.status || "") + " · " + (project.last_action || "") + review + " · " + (project.version_count || 0) + " 个版本";
         const open = document.createElement("button"); open.type = "button"; open.className = "btn-secondary"; open.textContent = "打开项目"; open.addEventListener("click", () => { location.href = "?pid=" + encodeURIComponent(project.pid); });
         const head = document.createElement("div"); head.className = "history-project-head"; head.append(title, meta, open); li.appendChild(head);
         const versions = document.createElement("ul"); versions.className = "history-versions";
         fetch("/api/project/" + encodeURIComponent(project.pid) + "/versions").then((x) => x.json()).then((data) => (data.versions || []).slice().reverse().forEach((v) => {
-          const row = document.createElement("li"); row.appendChild(document.createTextNode(new Date((v.created || 0) * 1000).toLocaleString("zh-CN") + " · " + (v.label || "报告成果")));
+          const row = document.createElement("li"); const vm = [v.upload_version != null ? "资料v" + v.upload_version : "", v.chapters_version != null ? "章节v" + v.chapters_version : "", v.template_mode || ""].filter(Boolean).join(" · "); row.appendChild(document.createTextNode(new Date((v.created || 0) * 1000).toLocaleString("zh-CN") + " · " + (v.label || "报告成果") + (vm ? " · " + vm : "")));
           [["docx", "Word"], ["full_md", "全文 MD"], ["zip", "分章 ZIP"]].forEach(([kind, label]) => { if (!v.files || !v.files[kind]) return; const a = document.createElement("a"); a.href = "/api/version/" + encodeURIComponent(project.pid) + "/" + encodeURIComponent(v.id) + "?kind=" + kind; a.textContent = label; row.appendChild(a); });
           versions.appendChild(row);
         })).catch(() => {});
@@ -513,7 +517,7 @@
     setView("outline");
   }
 
-  async function openChapterFromCheck(no) {
+  async function openChapterFromCheck(no, target) {
     if (busy) return;
     const st = await refreshChapterListFromProject();
     if (!st || !wsChapters.some((c) => Number(c.no) === Number(no))) return;
@@ -524,9 +528,61 @@
     await openChapterPaper(Number(no));
     const panel = $("#reviewPanel");
     if (panel) panel.open = true;
+    if (target && target.line != null) {
+      const selector = '[data-l0="' + Number(target.line) + '"], [data-l1="' + Number(target.line) + '"]';
+      const el = $("#paperPreview").querySelector(selector);
+      if (el) {
+        el.scrollIntoView({ behavior: "smooth", block: "center" });
+        el.classList.remove("issue-flash"); void el.offsetWidth; el.classList.add("issue-flash");
+        return;
+      }
+    }
     const paperTitle = $("#paperTitle");
     const top = paperTitle.getBoundingClientRect().top + window.scrollY - 150;
     window.scrollTo({ top: top > 0 ? top : 0, behavior: "smooth" });
+  }
+  function extractReviewLocations(no, md) {
+    const headings = [];
+    let seenChapterTitle = false, top = 0, sub = 0;
+    const locations = [];
+    String(md).replace(/\r\n?/g, "\n").split("\n").forEach((line, index) => {
+      const heading = line.trim().match(/^(#{1,6})\s+(.+)$/);
+      if (heading) {
+        const level = heading[1].length;
+        if (!seenChapterTitle) { seenChapterTitle = true; return; }
+        if (level <= 4) {
+          if (level <= 3) { top++; sub = 0; }
+          else sub++;
+          const number = level <= 3 ? no + "." + top : no + "." + top + "." + sub;
+          let text = heading[2].trim();
+          if (!alreadyNumbered(text)) text = number + " " + text;
+          while (headings.length && headings[headings.length - 1].level >= level) headings.pop();
+          headings.push({ level, text });
+        } else {
+          while (headings.length && headings[headings.length - 1].level >= level) headings.pop();
+          headings.push({ level, text: heading[2].trim() });
+        }
+      }
+      const count = (line.match(/？/g) || []).length;
+      if (count) locations.push({ line: index, count, path: headings.map((h) => h.text) });
+    });
+    return locations;
+  }
+  function ensureReviewLocations(nos) {
+    const pending = nos.filter((no) => !reviewLocationCache[no]);
+    if (!pending.length) return Promise.resolve();
+    const key = pid + ":" + pending.join(",");
+    if (reviewLocationLoadPromise && reviewLocationLoadKey === key) return reviewLocationLoadPromise;
+    reviewLocationLoadKey = key;
+    reviewLocationLoadPromise = Promise.all(pending.map(async (no) => {
+      try {
+        const md = await getChapterContent(no);
+        reviewLocationCache[no] = { source: md, placeholders: extractReviewLocations(no, md) };
+      } catch (e) { reviewLocationCache[no] = { source: null, placeholders: [] }; }
+    })).then(() => { renderReview(); }).finally(() => {
+      if (reviewLocationLoadKey === key) { reviewLocationLoadKey = ""; reviewLocationLoadPromise = null; }
+    });
+    return reviewLocationLoadPromise;
   }
 
   function renderOutline() {
@@ -541,10 +597,8 @@
       const entry = ready[String(def.no)] || {};
       const failed = (projectStatus && projectStatus.skills_failed || []).map(Number).includes(def.no);
       const missing = entry.review_missing || {};
-      const consistency = entry.review_consistency;
       const v85Issue = (def.no === 4 || def.no === 12) && (entry.review_v85 || {}).ok === false;
-      const riskCount = (failed ? 1 : 0) + (missing.placeholders ? 1 : 0)
-        + (consistency && consistency.status !== "passed" ? 1 : 0) + (v85Issue ? 1 : 0);
+      const riskCount = (failed ? 1 : 0) + (missing.placeholders ? 1 : 0) + (v85Issue ? 1 : 0);
       if (real) readyCount++;
       const li = document.createElement("li");
       li.className = "outline-ch" + (riskCount ? " risk" : "");
@@ -565,8 +619,7 @@
       li.appendChild(row);
       const sub = document.createElement("ul"); sub.className = "outline-sub";
       li.appendChild(sub);
-      if (riskCount) risks.push({ no: def.no, text: "第 " + def.no + " 章：" + [failed && "技能回退", missing.placeholders && ("问号占位 " + missing.placeholders + " 处"),
-        consistency && consistency.status === "failed" && "MDSS 差异", consistency && consistency.status === "outdated" && "MDSS 待复核", v85Issue && "V85 未完成"].filter(Boolean).join("、") });
+      if (riskCount) risks.push({ no: def.no, text: "第 " + def.no + " 章：" + [failed && "技能回退", missing.placeholders && ("问号占位 " + missing.placeholders + " 处"), v85Issue && "V85 未完成"].filter(Boolean).join("、") });
       ul.appendChild(li);
       if (real) ensureSections(def.no).then((secs) => {
         sectionCount += secs.length;
@@ -596,7 +649,8 @@
   // ============ 生成（两阶段：分章 Markdown → 完整报告） ============
   function bindGen() {
     // 2026-12-02：卡片③两个生成大按钮已删除，分章生成经大纲页 btnStartGen 触发
-    $("#btnAssemble").addEventListener("click", assembleDocx);
+    $("#btnAssemble").addEventListener("click", async () => { if (await preflightGate()) assembleDocx(); });
+    bindChecks()
     // 大纲预览页：返回表单 / 开始生成章节（复用既有分章生成流程）
     $("#btnOutlineBack").addEventListener("click", () => setView("setup"));
     $("#btnStartGen").addEventListener("click", () => generateChapters(false));
@@ -1042,15 +1096,13 @@
       .join("\n");
   }
 
-  // 绕过前端轻校验弹窗的直写保存（按节重生成是明确的整节替换意图）
-  async function saveChapterRaw(no, content) {
-    const fd = new FormData();
-    fd.append("pid", pid);
-    fd.append("no", no);
-    fd.append("content", content);
+  async function saveChapterRaw(no, content, expectedHash = "") {
+    const fd = new FormData(); fd.append("pid", pid); fd.append("no", no); fd.append("content", content);
+    if (expectedHash) fd.append("expected_hash", expectedHash);
     const r = await fetch("/api/save_chapter", { method: "POST", body: fd });
     const j = await r.json();
-    if (!r.ok) throw new Error(j.error || "保存失败");
+    if (!r.ok) { const err = new Error(j.error || "保存失败"); err.status = r.status; throw err; }
+    return j;
   }
 
   async function regenerateSection(no, secId) {
@@ -1384,10 +1436,9 @@
     const ready = st.chapters_ready || {};
     const nos = Object.keys(ready).filter((key) => ready[key].ok).map(Number).sort((a, b) => a - b);
     const items = [];
-    const add = (title, detail, chapters) => items.push({ title, detail, chapters });
+    const add = (title, detail, chapters, locations = []) => items.push({ title, detail, chapters, locations });
     const failed = (st.skills_failed || []).map(Number);
-    const consGroups = new Map();
-    let diagnosed = 0, checked = 0;
+    let diagnosed = 0;
     if (st.status !== "generating") nos.forEach((no) => {
       const c = ready[String(no)];
       if (failed.includes(no)) add("第 " + no + " 章 · 内置生成待复核",
@@ -1395,16 +1446,13 @@
       const missing = c.review_missing;
       if (missing) {
         diagnosed++;
-        if (missing.placeholders || (missing.notes || []).length || missing.has_list) add("第 " + no + " 章 · 资料待补核实",
-          [(missing.notes || []).join("；"), missing.placeholders ? "含 " + missing.placeholders + " 个问号标记，请对照原文核实" : "",
-            missing.has_list ? "章内含待补清单" : ""].filter(Boolean).join("；"), [no]);
-      }
-      const cons = c.review_consistency;
-      if (cons && (cons.status === "passed" || cons.status === "failed")) checked++;
-      if (cons && cons.status !== "passed") {
-        const key = (no <= 3 ? "1–3" : String(no)) + ":" + cons.status;
-        if (!consGroups.has(key)) consGroups.set(key, { cons, chapters: [] });
-        consGroups.get(key).chapters.push(no);
+        if (missing.placeholders || (missing.notes || []).length || missing.has_list) {
+          const located = reviewLocationCache[no];
+          const locations = located && located.source === contentCache[no] ? located.placeholders : [];
+          const detail = [(missing.notes || []).join("；"), missing.placeholders ? "含 " + missing.placeholders + " 个问号标记，请对照原文核实" : "",
+            missing.has_list ? "章内含待补清单" : ""].filter(Boolean).join("；");
+          add("第 " + no + " 章 · 资料待补核实", detail, [no], locations);
+        }
       }
       if (no === 4 || no === 12) {
         const v85 = c.review_v85 || { ok: st.v85_ok, error: st.v85_error };
@@ -1412,10 +1460,10 @@
         else if (v85.ok == null) add("第 " + no + " 章 · 缺少 V85 诊断记录", "当前会话未保存计算状态，请核查本章或重新生成", [no]);
       }
     });
-    consGroups.forEach(({ cons, chapters }) => add("第 " + chapters.join("、") + " 章 · "
-      + (cons.status === "outdated" ? "MDSS 校验已过期" : "MDSS 存在差异"),
-      cons.status === "outdated" ? "内容已编辑或重新生成，原校验结果不再代表当前内容，请人工复核或整本重新生成"
-        : (cons.detail || "与基准样例存在差异，请结合本项目资料核实"), chapters));
+    ensureReviewLocations(nos.filter((no) => {
+      const missing = ready[String(no)] && ready[String(no)].review_missing;
+      return missing && missing.placeholders && !reviewLocationCache[no];
+    }));
     items.forEach((item) => {
       const li = document.createElement("li");
       const title = document.createElement("b");
@@ -1423,7 +1471,21 @@
       const detail = document.createElement("p");
       detail.textContent = item.detail;
       li.append(title, detail);
-      item.chapters.forEach((no) => {
+      item.locations.forEach((location) => {
+        const path = location.path.length ? location.path.join(" › ") : "章首正文";
+        const label = document.createElement("span");
+        label.className = "review-location-path";
+        label.textContent = path + " · " + location.count + " 个问号标记";
+        li.appendChild(label);
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "check-link";
+        btn.textContent = "定位正文";
+        btn.title = "打开第 " + item.chapters[0] + " 章并定位到这处待核实内容";
+        btn.addEventListener("click", () => openChapterFromCheck(item.chapters[0], location));
+        li.appendChild(btn);
+      });
+      if (!item.locations.length) item.chapters.forEach((no) => {
         const btn = document.createElement("button");
         btn.type = "button";
         btn.className = "check-link";
@@ -1437,15 +1499,11 @@
     $("#reviewCount").textContent = items.length + " 项";
     $("#reviewStatus").textContent = st.status === "generating" ? "正在生成，完成后更新核查清单。"
       : (st.chapters_stale && nos.length ? "资料已更新：以下为上次章节的核查记录，重新生成后刷新。" : "")
-        + "已生成 " + nos.length + "/12 章，待补项诊断覆盖 " + diagnosed + "/" + nos.length
-        + " 章，MDSS 有效记录 " + checked + "/" + nos.length + " 章。"
+        + "已生成 " + nos.length + "/12 章，待补项诊断覆盖 " + diagnosed + "/" + nos.length + " 章。"
         + (diagnosed < nos.length ? "旧会话或部分章节缺少诊断记录，可重新生成补齐。" : "")
-        + (checked < nos.length ? "缺失或过期的校验记录需人工复核。" : "")
         + (!items.length && nos.length ? "当前已记录检查未发现待核查项。" : "")
         + "清单用于辅助审核，V85 计算完成也需复核专业结论。";
   }
-
-  // ============ U3 纸面文档：预览 ↔ 编辑双态 ============
   let editorNo = 0;
   let editorTitle = "";
   let editorOriginal = "";   // 上次载入/保存的内容（脏检查与表格行数基线）
@@ -1753,6 +1811,7 @@
       editorBaseMeta = "✓ 已保存 " + new Date().toLocaleTimeString();
       // 同步缓存并重取节列表（目录树子条目跟随新内容）
       contentCache[editorNo] = content;
+      delete reviewLocationCache[editorNo];
       delete sectionCache[editorNo];
       await ensureSections(editorNo);
       renderPreview(editorNo, content);
@@ -2063,14 +2122,15 @@
   }
 
   // 预览态写回统一出口：保存 + 编辑器/缓存/目录/字数同步（B/I/U 与 AI 替换共用）
-  async function commitPvMd(no, newMd) {
+  async function commitPvMd(no, newMd, expectedHash = "") {
     try {
-      await saveChapterRaw(no, newMd);
+      await saveChapterRaw(no, newMd, expectedHash);
     } catch (e) {
-      alert("保存失败：" + e.message);
-      return;
+      alert(e.status === 409 ? "保存被取消：章节已在其他操作中发生变化，请重新打开本章并重新生成 AI 建议。" : "保存失败：" + e.message);
+      return false;
     }
     contentCache[no] = newMd;
+    delete reviewLocationCache[no];
     editorOriginal = newMd;
     $("#editorContent").value = newMd;
     delete sectionCache[no];
@@ -2079,8 +2139,9 @@
     ensureSections(no).then(() => renderTocTree()).catch(() => {});
     refreshChapterListFromProject();
     refreshWordCount();
-  }
+    return true;
 
+  }
   // textarea 态：包裹当前选区（setRangeText 保留原生撤销栈），派发 input 走原脏检查
   function applyTaFmt(ta, kind) {
     const f = SEL_FMT[kind];
@@ -2115,7 +2176,30 @@
   }
 
   // ---- AI 重写/扩写/缩写（2026-12-03）：/api/ai_text 生成 → 预览确认 → 写回 ----
-  // 预览态替换走 commitPvMd 立即保存；textarea 态 setRangeText+input 走原脏检查、原保存按钮。
+  async function mdHash(text) {
+    const data = new TextEncoder().encode(String(text));
+    if (window.crypto && crypto.subtle) {
+      const buf = await crypto.subtle.digest("SHA-256", data);
+      return Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, "0")).join("");
+    }
+    let h = 2166136261; for (let i = 0; i < data.length; i++) h = Math.imul(h ^ data[i], 16777619); return (h >>> 0).toString(16);
+  }
+  function professionalFacts(text) {
+    const s = String(text || "");
+    return {
+      stakes: (s.match(/K\s*\d{1,3}\s*[+＋]\s*\d{1,4}(?:\.\d{1,3})?/gi) || []).map((x) => x.replace(/\s/g, "")).sort(),
+      numbers: (s.match(/[-−]?\d+(?:\.\d+)?\s*(?:km\/h|m|km|%|车道|级)/gi) || []).map((x) => x.replace(/\s/g, "")).sort(),
+      specs: (s.match(/JTG\s*[A-Z]?\s*[A-Z]?\d+\s*[-－—]?\s*\d{4}/gi) || []).map((x) => x.replace(/\s/g, "")).sort(),
+    };
+  }
+  function factDiff(before, after) {
+    const labels = [["桩号", "stakes"], ["数字/单位", "numbers"], ["规范编号", "specs"]];
+    return labels.map(([label, key]) => {
+      const a = JSON.stringify(before[key] || []), b = JSON.stringify(after[key] || []);
+      return a === b ? "" : label + "发生变化";
+    }).filter(Boolean);
+  }
+
   const AI_LABEL = { rewrite: "重写", expand: "扩写", condense: "缩写", table: "转表格", flow: "转流程图" };
   let aiPending = null; // {target, text, mode}（hideSelBar 前快照目标）
   let aiReq = false;
@@ -2139,7 +2223,9 @@
     btn.disabled = true;
     btn.textContent = "⏳";
     hideSelBar();
-    aiPending = { target: t, text: text, mode: mode };
+    const baseMd = t.kind === "pv" ? String(contentCache[t.no] || "") : String(t.ta.value || "");
+    const baseHash = await mdHash(baseMd);
+    aiPending = { target: t, text: text, mode: mode, baseMd: baseMd, baseHash: baseHash, baseFacts: professionalFacts(text) };
     try {
       const fd = new FormData();
       fd.append("mode", mode);
@@ -2165,6 +2251,9 @@
   function openAiBox(mode, orig, result) {
     $("#aiTitle").textContent = "AI " + (AI_LABEL[mode] || "") + "结果";
     $("#aiOrig").textContent = orig;
+    const risk = factDiff(professionalFacts(orig), professionalFacts(result));
+    $("#aiRisk").textContent = risk.length ? "⚠ " + risk.join("、") + "。请人工核对后再替换。" : "✓ 桩号、数字/单位和规范编号未检测到变化。仍需人工复核。";
+    $("#aiRisk").classList.remove("hidden");
     $("#aiResult").value = result;
     $("#aiMask").classList.remove("hidden");
     $("#aiResult").focus();
@@ -2179,28 +2268,24 @@
     if (!p) { closeAiBox(); return; }
     const newText = $("#aiResult").value.trim();
     if (!newText) { alert("结果为空，不能应用"); return; }
+    const currentText = p.target.kind === "ta" ? String(p.target.ta.value || "") : String(contentCache[p.target.no] || "");
+    const currentHash = await mdHash(currentText);
+    if (currentHash !== p.baseHash) {
+      closeAiBox(); alert("原文已变化，已取消应用 AI 结果。请重新选择正文并生成建议。"); return;
+    }
+    const resultFacts = professionalFacts(newText), factChanges = factDiff(p.baseFacts, resultFacts);
+    if (factChanges.length && !confirm("检测到 " + factChanges.join("、") + "。\n请确认这些专业事实变化有依据后再继续替换。")) return;
     closeAiBox();
     if (p.target.kind === "ta") {
-      const ta = p.target.ta;
-      ta.focus(); // textarea 失焦时选区保留，直接原位替换
-      ta.setRangeText(newText, ta.selectionStart, ta.selectionEnd, "end");
-      ta.dispatchEvent(new Event("input", { bubbles: true }));
-      return;
+      const ta = p.target.ta; ta.focus(); ta.setRangeText(newText, ta.selectionStart, ta.selectionEnd, "end"); ta.dispatchEvent(new Event("input", { bubbles: true })); return;
     }
     const no = p.target.no, block = p.target.block;
     if (!no || contentCache[no] === undefined) return;
-    const lines = String(contentCache[no]).replace(/\r\n?/g, "\n").split("\n");
-    const oldMd = lines.join("\n");
+    const lines = String(contentCache[no]).replace(/\r\n?/g, "\n").split("\n"), oldMd = lines.join("\n");
     const whole = (p.mode === "table" || p.mode === "flow");
-    const newMd = whole
-      ? pvBlockMd(lines, block, String(newText).split("\n"))
-      : pvReplaceText(lines, block, p.text, newText);
-    if (!newMd || newMd === oldMd) {
-      alert(whole ? "无法定位该段落的源文（内容可能已变化），已放弃替换"
-                  : "无法把该选区映射回源文（内容可能已变化或结果含表格符号），已放弃替换");
-      return;
-    }
-    await commitPvMd(no, newMd);
+    const newMd = whole ? pvBlockMd(lines, block, String(newText).split("\n")) : pvReplaceText(lines, block, p.text, newText);
+    if (!newMd || newMd === oldMd) { alert(whole ? "无法定位该段落的源文，已放弃替换" : "无法把该选区映射回源文，已放弃替换"); return; }
+    await commitPvMd(no, newMd, p.baseHash);
   }
 
   function bindSelBar() {
@@ -2273,6 +2358,77 @@
       if (rt && rt.closest && rt.closest("#selBar")) return;
       hideSelBar();
     });
+  }
+
+  // ============ 项目体检（阶段1） ============
+  const CHECK_TABS = { consistency: "一致性", preflight: "导出体检", caption: "题注编号" };
+  let checkData = null;
+  let checkTab = "consistency";
+  let checkRunning = false;
+
+  function checkIgnoreKey() { return "ap_check_ignore:" + (pid || ""); }
+  function getIgnoredChecks() { try { return new Set(JSON.parse(localStorage.getItem(checkIgnoreKey()) || "[]")); } catch (e) { return new Set(); } }
+  function saveIgnoredChecks(set) { try { localStorage.setItem(checkIgnoreKey(), JSON.stringify(Array.from(set))); } catch (e) {} }
+  function checkCounts() {
+    const counts = { consistency: { error: 0, warning: 0, info: 0 }, preflight: { error: 0, warning: 0, info: 0 }, caption: { error: 0, warning: 0, info: 0 } };
+    (checkData && checkData.issues || []).forEach((x) => { if (counts[x.kind] && counts[x.kind][x.severity] !== undefined) counts[x.kind][x.severity]++; }); return counts;
+  }
+  function checkTotalErrors() { const ignored = getIgnoredChecks(); return (checkData && checkData.issues || []).filter((x) => x.severity === "error" && !ignored.has(x.fingerprint)).length; }
+  function renderCheckCounts() {
+    const counts = checkCounts(); $$("[data-check-tab]").forEach((btn) => { const c = counts[btn.dataset.checkTab] || {}; const total = (c.error || 0) + (c.warning || 0) + (c.info || 0); btn.querySelector("span").textContent = total ? "(" + total + ")" : ""; });
+    const badge = $("#checkBadge"), errors = checkTotalErrors(); badge.textContent = errors ? errors : ""; badge.classList.toggle("hidden", !errors);
+  }
+  function renderCheckList() {
+    const list = $("#checkList"), ignored = getIgnoredChecks();
+    const issues = (checkData && checkData.issues || []).filter((x) => x.kind === checkTab && !ignored.has(x.fingerprint)); list.innerHTML = "";
+    if (!issues.length) list.innerHTML = '<div class="check-empty">✓ 未发现当前类别的未忽略问题</div>';
+    issues.forEach((issue) => {
+      const card = document.createElement("article"); card.className = "check-issue " + issue.severity;
+      const meta = document.createElement("div"); meta.className = "check-issue-meta"; meta.textContent = issue.chapter_no ? "第 " + issue.chapter_no + " 章" + (issue.line ? " · 第 " + issue.line + " 行" : "") + " · " + issue.rule : "项目级 · " + issue.rule;
+      const msg = document.createElement("div"); msg.className = "check-issue-msg"; msg.textContent = issue.message; card.append(meta, msg);
+      if (issue.snippet) { const sn = document.createElement("div"); sn.className = "check-issue-snippet"; sn.textContent = issue.snippet; card.appendChild(sn); }
+      const actions = document.createElement("div"); actions.className = "check-issue-actions";
+      if (issue.action === "locate" && issue.chapter_no) { const locate = document.createElement("button"); locate.type = "button"; locate.textContent = "定位"; locate.addEventListener("click", () => jumpToCheckIssue(issue)); actions.appendChild(locate); }
+      const ignore = document.createElement("button"); ignore.type = "button"; ignore.textContent = "忽略"; ignore.addEventListener("click", () => { const set = getIgnoredChecks(); set.add(issue.fingerprint); saveIgnoredChecks(set); renderCheckList(); renderCheckCounts(); }); actions.appendChild(ignore); card.appendChild(actions); list.appendChild(card);
+    });
+    const cap = $("#captionActions"), edits = (checkData && checkData.caption_edits || []); cap.classList.toggle("hidden", checkTab !== "caption" || !edits.length);
+    $("#checkHead").textContent = checkData && checkData.summary && checkData.summary.stale ? "检查基于已保存章节；基础资料已更新，部分结果已标记为过期。" : "检查基于已保存的章节内容。修改章节后请重新运行。";
+  }
+  function renderCheckPanel() { renderCheckCounts(); renderCheckList(); }
+  async function runChecks(kinds = "all") {
+    if (checkRunning) return false; checkRunning = true; $("#btnCheckRun").disabled = true;
+    try { const fd = new FormData(); fd.append("pid", pid); fd.append("kinds", kinds); const r = await fetch("/api/check", { method: "POST", body: fd }); const j = await r.json(); if (!r.ok) throw new Error(j.error || "项目体检失败"); checkData = j; renderCheckPanel(); return true; }
+    catch (e) { $("#checkList").innerHTML = '<div class="check-empty" style="color:#a23a23">体检失败：' + esc(e.message) + "</div>"; return false; }
+    finally { checkRunning = false; $("#btnCheckRun").disabled = false; }
+  }
+  async function openCheckPanel() { if (!pid || view !== "workspace") return; if (isEditorDirty() && !confirm("当前章节有未保存修改，项目体检将基于已保存内容。继续？")) return; $("#checkPanel").classList.remove("hidden"); await runChecks("all"); }
+  function closeCheckPanel() { $("#checkPanel").classList.add("hidden"); }
+  async function jumpToCheckIssue(issue) {
+    if (!issue.chapter_no) return; await openChapterPaper(issue.chapter_no); if (!issue.line) return;
+    const targetLine = Math.max(0, Number(issue.line) - 1), el = $("#paperPreview").querySelector('[data-l0="' + targetLine + '"]') || $("#paperPreview").querySelector('[data-l1="' + targetLine + '"]');
+    if (!el) { alert("已打开第 " + issue.chapter_no + " 章，但该行可能已被修改，无法精确定位。"); return; } el.scrollIntoView({ behavior: "smooth", block: "center" }); el.classList.remove("issue-flash"); void el.offsetWidth; el.classList.add("issue-flash");
+  }
+  async function applyCaptionEdits() {
+    const edits = (checkData && checkData.caption_edits || []); if (!edits.length) return; const groups = new Map(); edits.forEach((e) => { if (!groups.has(e.chapter_no)) groups.set(e.chapter_no, []); groups.get(e.chapter_no).push(e); });
+    const preview = edits.slice(0, 5).map((e) => "第" + e.chapter_no + "章：" + e.old + " → " + e.new).join("\n"); if (!confirm("将对 " + edits.length + " 处表类题注/引用进行重排，图类不会改名。\n\n" + preview + (edits.length > 5 ? "\n……" : "") + "\n\n确认应用？")) return;
+    let skipped = 0, applied = 0;
+    try {
+      for (const [no, group] of groups) { delete contentCache[no]; delete sectionCache[no]; const md = await getChapterContent(no); const lines = md.replace(/\r\n?/g, "\n").split("\n"); const byLine = new Map(); group.forEach((e) => { if (!byLine.has(e.line)) byLine.set(e.line, []); byLine.get(e.line).push(e); });
+        byLine.forEach((list, lineNo) => { const line = lines[lineNo - 1]; list.forEach((e) => { if (line !== e.source) skipped++; }); });
+        byLine.forEach((list, lineNo) => { if (!list.length || !list.every((e) => lines[lineNo - 1] === e.source)) return; const maps = new Map(list.map((e) => [e.old, e.new])); const keys = Array.from(maps.keys()).sort((a, b) => b.length - a.length); lines[lineNo - 1] = lines[lineNo - 1].replace(new RegExp(keys.map(_escapeRe).join("|"), "g"), (m) => maps.get(m) || m); applied += list.length; });
+        const next = lines.join("\n"); await saveChapterRaw(no, next); contentCache[no] = next; await ensureSections(no);
+      }
+      await refreshChapterListFromProject(); refreshWordCount(); await runChecks("all"); alert("题注重排完成：应用 " + applied + " 处" + (skipped ? "，因原文变化跳过 " + skipped + " 处" : "") + "。");
+    } catch (e) { alert("题注重排失败：" + e.message); }
+  }
+  async function preflightGate() {
+    if (isEditorDirty() && !confirm("当前章节有未保存修改，导出将使用已保存内容。继续？")) return false;
+    try { const fd = new FormData(); fd.append("pid", pid); fd.append("kinds", "preflight"); const r = await fetch("/api/check", { method: "POST", body: fd }); const j = await r.json(); if (!r.ok) throw new Error(j.error || "导出前体检失败"); checkData = j; checkTab = "preflight"; $$("[data-check-tab]").forEach((x) => x.classList.toggle("on", x.dataset.checkTab === checkTab)); renderCheckPanel(); const errors = (j.issues || []).filter((x) => x.severity === "error").length, warnings = (j.issues || []).filter((x) => x.severity === "warning").length; if (errors && !confirm("导出前体检发现 " + errors + " 项错误，仍要继续汇总吗？\n请先打开“项目体检”查看明细。")) return false; if (!errors && warnings && !confirm("导出前体检发现 " + warnings + " 项提醒，仍要继续汇总吗？")) return false; return true; }
+    catch (e) { alert("导出前体检失败，已停止汇总：" + e.message); return false; }
+  }
+  function bindChecks() {
+    $("#btnCheckOpen").addEventListener("click", openCheckPanel); $("#btnCheckClose").addEventListener("click", closeCheckPanel); $("#btnCheckRun").addEventListener("click", () => runChecks("all")); $("#btnCheckReset").addEventListener("click", () => { saveIgnoredChecks(new Set()); renderCheckPanel(); }); $("#btnCaptionApply").addEventListener("click", applyCaptionEdits);
+    $("#checkTabs").addEventListener("click", (e) => { const btn = e.target.closest("[data-check-tab]"); if (!btn) return; checkTab = btn.dataset.checkTab; $$("[data-check-tab]").forEach((x) => x.classList.toggle("on", x === btn)); renderCheckList(); });
   }
 
   // ============ 工具 ============
