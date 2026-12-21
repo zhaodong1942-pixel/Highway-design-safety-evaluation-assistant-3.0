@@ -6,7 +6,7 @@
   AI_BASE_URL  如 https://api.deepseek.com/v1（不含 /chat/completions）
   AI_API_KEY   密钥
   AI_MODEL     模型名，如 deepseek-chat
-改 .env 后需重启后端生效。
+每次请求现读配置（插件私有 ai.env 或 backend/.env），改完直接生效，无需重启后端。
 """
 import json
 import os
@@ -129,7 +129,7 @@ def ai_text(mode, text):
     """处理一段选中正文。返回 (True, 结果文本) 或 (False, 错误信息)。"""
     cfg = _load_cfg()
     if not (cfg["AI_BASE_URL"] and cfg["AI_API_KEY"] and cfg["AI_MODEL"]):
-        return False, "AI 服务未配置：请在插件面板「AI 改写配置」填写 AI_BASE_URL / AI_API_KEY / AI_MODEL 后重试"
+        return False, "AI 服务未配置：请在插件面板「AI 改写配置」填写 AI_BASE_URL / AI_API_KEY / AI_MODEL 后重试（配置每次请求现读，无需重启）"
     if mode not in _MODE_PROMPT:
         return False, "不支持的操作类型：%s" % mode
     plain = docx_gen._md_inline_plain(str(text)).strip()

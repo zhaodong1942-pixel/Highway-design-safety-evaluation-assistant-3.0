@@ -32,6 +32,8 @@
     aiKeyState: $('aiKeyState'),
     toast: $('toast'),
     devNote: $('devNote'),
+    embedNote: $('embedNote'),
+    embedOpen: $('btnEmbedOpen'),
   };
 
   let current = { status: 'stopped', url: null, port: null, error: null, progress: null };
@@ -86,6 +88,26 @@
     els.errorBox.hidden = !message;
   }
 
+  let embedProbeSeq = 0;
+
+  function setEmbedNote(visible, url) {
+    if (!els.embedNote) return;
+    els.embedNote.classList.toggle('show', !!visible);
+    if (url && els.embedOpen) els.embedOpen.dataset.url = url;
+  }
+
+  async function probeEmbed(url) {
+    const seq = ++embedProbeSeq;
+    setEmbedNote(false, url);
+    try {
+      await fetch(`${url}api/health`, { mode: 'no-cors', cache: 'no-store' });
+      if (seq !== embedProbeSeq) return;
+      setEmbedNote(false, url);
+    } catch {
+      if (seq === embedProbeSeq) setEmbedNote(true, url);
+    }
+  }
+
   function renderState(next) {
     if (!next) return;
     current = { ...current, ...next };
@@ -99,6 +121,7 @@
       if (els.frame.dataset.url !== current.url) {
         els.frame.dataset.url = current.url;
         els.frame.src = current.url;
+        probeEmbed(current.url);
       }
       showError('');
       stopPolling();
@@ -260,6 +283,11 @@
   els.ai.addEventListener('click', () => openModal('ai'));
   els.log.addEventListener('click', () => openModal('log'));
   els.browser.addEventListener('click', openInBrowser);
+  els.embedOpen?.addEventListener('click', () => {
+    const url = els.embedOpen.dataset.url || current.url;
+    if (!url) return;
+    call('highway.openExternal', { url }).catch((error) => toast(error.message || String(error)));
+  });
   els.modalCancel.addEventListener('click', closeModal);
   els.modalSave.addEventListener('click', saveAiConfig);
   els.backdrop.addEventListener('click', (event) => {
