@@ -1,0 +1,52 @@
+{
+  "schemaVersion": 1,
+  "id": "local.highway-report-assistant",
+  "name": "公路安评报告小助手",
+  "version": "0.1.0",
+  "description": "在 HycAgent 面板中编制公路项目安全性评价报告：上传项目资料，按固定 12 章生成、编辑、体检并汇总 Word 报告。数据和运行环境保存在插件私有目录。",
+  "main": "main.js",
+  "ui": {
+    "panel": "renderer/index.html",
+    "title": "公路安评报告小助手"
+  },
+  "contributes": {
+    "commands": [
+      {
+        "id": "hyc-plugin-highway-report.open",
+        "title": "打开公路安评报告小助手",
+        "keywords": [
+          "公路",
+          "安评",
+          "安全性评价",
+          "报告编制",
+          "小助手",
+          "highway"
+        ]
+      }
+    ],
+    "settings": [
+      {
+        "key": "pythonPath",
+        "title": "Python 解释器路径（可选）",
+        "description": "填写已安装 fastapi、uvicorn、python-docx、openpyxl、pdfplumber、pypdf 的 Python 可执行文件；留空则自动探测或创建插件独立环境。",
+        "type": "string",
+        "default": ""
+      }
+    ]
+  },
+  "permissions": [
+    "ui.panel",
+    "shell.openExternal"
+  ],
+  "net": {
+    "domains": [
+      "127.0.0.1"
+    ]
+  },
+  "engines": {
+    "piDesktop": ">=0.1.0"
+  },
+  "activationEvents": [
+    "onCommand:hyc-plugin-highway-report.open"
+  ]
+}
