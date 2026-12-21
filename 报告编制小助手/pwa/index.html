@@ -8,250 +8,426 @@
 <link rel="manifest" href="./manifest.json">
 <link rel="icon" href="./icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="./icon-192.png">
-<!-- ⚠️ 版本参数不可省：style.css 属于「HTTP 缓存 max-age=7 天 + EdgeOne CDN 缓存 + SW Cache-First」
-     三层长缓存资源，URL 不变则改了样式用户也拿不到新 CSS（曾因此出现新 HTML + 旧 CSS
-     混搭，旧版 .engine-bar 的 margin:-16px 负边距把提示条叠到页头徽标上）。
-     每次修改 style.css，必须同步递增此处的 v 值，并同步更新 sw.js 的 CACHE 版本与 SHELL 引用。 -->
-<link rel="stylesheet" href="./css/style.css?v=20260912">
+<!-- PWA：静态资源使用相对路径；style.css 走 Cache-First，修改样式时必须同步更新版本参数与 sw.js。 -->
+<link rel="stylesheet" href="./css/style.css?v=20261220">
 </head>
 <body>
 <div id="app">
-  <!-- 顶部 Banner -->
-  <header class="banner">
-    <div class="banner-inner">
-      <p class="en-title">ROAD SAFETY REPORT WORKBENCH</p>
-      <h1 class="zh-title">公路项目安全性评价报告编制小助手</h1>
-      <p class="banner-desc">从设计说明和数据表格出发，逐章生成可追溯的 Markdown 文件，并汇总形成可编辑的安全性评价报告。</p>
-      <span class="banner-tag">离线版 · 计算全部在本机浏览器内完成，不联网、不上传</span>
-      <span class="banner-tag">计算依据：《公路项目安全性评价规范》(JTG B05—2015)</span>
 
-      <!-- 引擎状态条（离线版新增）
-           位置：页头内部、「计算依据」标签下方、流程指示条（.steps）上方。
-           仅调整 DOM 位置；JS 通过 id 原地取值，交互逻辑不受影响。 -->
-      <div class="engine-bar" id="engineBar">
-        <span class="engine-dot" id="engineDot"></span>
-        <span class="engine-text" id="engineText">正在加载离线计算引擎…</span>
-        <span class="engine-progress"><span id="engineFill"></span></span>
+
+  <!-- U1 顶栏（2026-12-01 UI 对齐：hero banner 压缩为紧凑导航条） -->
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <span class="brand-name">安评小助手</span>
+        <span class="brand-tag">JTG B05—2015</span>
+      </div>
+      <div class="topbar-right">
+        <button type="button" class="btn-ghost hidden" id="btnEnterWs">文档工作台</button>
+        <button type="button" class="btn-ghost" id="btnHistory" title="查看本机已保存的项目会话和成果版本">历史项目</button>
+        <button type="button" class="btn-ghost" id="btnPrefOpen" title="排版偏好与图表主题色（预览即生效）">个性化</button>
+        <button type="button" class="btn-ghost" id="btnNewSession"
+                title="新建空白会话；当前会话及其成果仍保留在服务端，可通过地址栏 ?pid= 找回">新建会话</button>
+        <span id="serverDot" class="server-dot" title="服务状态"></span>
       </div>
     </div>
   </header>
+      <div class="engine-bar" id="engineBar" role="status" title="离线计算引擎状态">
+      <span class="engine-dot" id="engineDot"></span>
+      <span class="engine-text" id="engineText">正在加载离线计算引擎…</span>
+      <span class="engine-progress"><span id="engineFill"></span></span>
+    </div>
 
-  <!-- 流程指示条 -->
-  <nav class="steps">
-    <div class="step"><b>1</b><span class="step-title">填写信息</span><span class="step-sub">项目与咨询单位</span></div>
-    <div class="step"><b>2</b><span class="step-title">准备资料</span><span class="step-sub">说明与数据表</span></div>
-    <div class="step"><b>3</b><span class="step-title">生成章节</span><span class="step-sub">12 个章节 MD</span></div>
-    <div class="step"><b>4</b><span class="step-title">汇总报告</span><span class="step-sub">DOCX + MD 成果</span></div>
-  </nav>
-
-  <main class="main">
-    <!-- ========== ① 项目基本信息 ========== -->
-    <section class="card">
-      <div class="card-head">
-        <span class="card-num">1</span>
-        <div>
-          <h2 class="card-title">项目基本信息</h2>
-          <p class="card-sub">信息将写入报告封面、总汇编和成果文件名。</p>
-        </div>
+  <!-- U1 文档标题条（工作台态显示，对齐商耘AI 编辑页标题条） -->
+  <div id="docBar" class="doc-bar hidden">
+    <div class="doc-bar-inner">
+      <div class="doc-left">
+        <span class="doc-icon">📄</span>
+        <span id="docName" class="doc-name" title="项目名称（修改请点右侧「编辑项目信息」）">未命名项目</span>
+        <span class="doc-meta">总字数：<b id="docWords">—</b></span>
+        <span id="docSaveState" class="doc-savestate">已保存</span>
       </div>
-      <form id="projectForm" class="form-row">
-        <label class="field">
-          <span>项目名称</span>
-          <input type="text" id="f_project_name" placeholder="请输入项目名称" />
-        </label>
-        <label class="field">
-          <span>咨询单位名称</span>
-          <input type="text" id="f_consultant" placeholder="请输入咨询单位名称" />
-        </label>
-        <label class="field">
-          <span>报告编制日期</span>
-          <input type="text" id="f_report_date" placeholder="如：2026年8月10日" />
-        </label>
-        <label class="field">
-          <span>设计速度（km/h）</span>
-          <select id="f_design_speed">
-            <option value="">请选择设计速度</option>
-            <option value="80">80</option>
-            <option value="60">60</option>
-            <option value="40">40</option>
-            <option value="30">30</option>
-            <option value="20">20</option>
-          </select>
-        </label>
-        <label class="field">
-          <span>公路等级</span>
-          <select id="f_road_class">
-            <option value="一级公路">一级公路</option>
-            <option value="二级公路" selected>二级公路</option>
-            <option value="三级公路">三级公路</option>
-            <option value="四级公路">四级公路</option>
-          </select>
-        </label>
-        <label class="field">
-          <span>评价阶段</span>
-          <select id="f_eval_stage">
-            <option value="施工图设计阶段">施工图设计阶段</option>
-            <option>初步设计阶段</option>
-            <option>工可阶段</option>
-          </select>
-        </label>
-      </form>
-      <div class="form-actions">
-        <button type="button" class="btn-secondary" id="btnToggleExtra">更多信息（可选）</button>
-        <button type="button" class="btn-primary" id="btnConfirmInfo">确认项目信息</button>
+      <div class="doc-actions">
+        <button type="button" class="btn-ghost toc-toggle" id="btnTocDrawer">目录</button>
+        <button type="button" class="btn-ghost" id="btnCheckOpen" title="扫描已保存章节的一致性、导出风险和题注编号">项目体检 <span id="checkBadge" class="ch-badge hidden"></span></button>
+        <button type="button" class="btn-ghost" id="btnBackSetup">编辑项目信息</button>
+        <button type="button" class="btn-primary" id="btnAssemble" title="合并 12 章分章并生成完整 DOCX 报告">汇总 Word 报告</button>
+        <!-- 下载入口仅在已有汇总产物时出现 -->
+        <a class="btn-ghost hidden" id="dlDocxBar" href="#">下载 Word 报告</a>
       </div>
+    </div>
+  </div>
 
-      <!-- 折叠：扩展字段（栋哥 2026-08-20：2 排 × 3 列共 6 个信息，项目号移到最后） -->
-      <div id="extraFields" class="extra-fields hidden">
-        <div class="form-row">
-          <label class="field"><span>路线全长（km）</span>
-            <input type="number" id="f_route_length" step="0.001" placeholder="如：27.270" />
-          </label>
-          <label class="field"><span>起点桩号</span>
-            <input type="text" id="f_start_stake" placeholder="如：K0+000" />
-          </label>
-          <label class="field"><span>终点桩号</span>
-            <input type="text" id="f_end_stake" placeholder="如：K27+227.319" />
-          </label>
+  <!-- 生成进度 / 错误提示（两态共用） -->
+  <div class="notice-strip">
+    <div id="progressArea" class="progress-area hidden">
+      <div class="progress-bar"><div class="progress-fill" id="progressFill"></div></div>
+      <p class="progress-text" id="progressText">准备中…</p>
+    </div>
+    <div id="errorArea" class="error-area hidden"></div>
+  </div>
+
+  <!-- ========== 工作台态（U2 目录树 + U3 纸面文档） ========== -->
+  <div id="workspace" class="workspace hidden">
+    <aside id="tocPanel" class="toc-panel">
+      <div class="toc-progress">
+        <div class="toc-progress-line"><span>总体完成度</span><b id="tocPct">0%</b></div>
+        <div class="toc-bar"><div class="toc-fill" id="tocFill"></div></div>
+      </div>
+      <div class="toc-head"><span>目录</span></div>
+      <ul id="tocTree" class="toc-tree"></ul>
+    </aside>
+    <section class="paper-wrap">
+      <details id="reviewPanel" class="check-panel" open>
+        <summary>待核查清单 <span id="reviewCount" class="check-count"></span></summary>
+        <p id="reviewStatus" class="check-hint" role="status"></p>
+        <ul id="reviewList" class="check-list"></ul>
+      </details>
+      <section class="check-panel"><h3>附图与成果版本</h3><div id="figurePanel" role="status"></div><div id="figureGrid" class="figure-grid"></div><ul id="versionList" class="history-versions"></ul></section>
+      <div class="paper">
+        <div class="paper-head">
+          <h1 id="paperTitle" class="paper-title">章节</h1>
+          <span class="paper-head-ops">
+            <button type="button" class="icon-btn" id="btnToggleEdit" title="编辑本章内容">✎</button>
+          </span>
         </div>
-        <div class="form-row">
-          <label class="field"><span>远景交通量（pcu/d）</span>
-            <input type="number" id="f_traffic_volume" placeholder="如：7310" />
-          </label>
-          <label class="field"><span>评价工作起止</span>
-            <input type="text" id="f_work_time" placeholder="如：2026年4月—2026年7月" />
-          </label>
-          <label class="field"><span>项目号（封面右上角）</span>
-            <input type="text" id="f_project_no" placeholder="如：260309" />
-          </label>
+        <div class="editor-meta-line"><span class="editor-meta" id="editorMeta"></span></div>
+        <div id="paperPreview" class="doc-preview"></div>
+        <div id="paperEditWrap" class="paper-edit hidden">
+          <textarea id="editorContent" class="editor-content" spellcheck="false"
+                    placeholder="章节 Markdown 内容"></textarea>
+          <div class="editor-actions">
+            <button type="button" class="btn-secondary" id="btnEditorCancel">取消</button>
+            <button type="button" class="btn-primary" id="btnEditorSave">保存本章</button>
+          </div>
         </div>
       </div>
     </section>
+  </div>
 
-    <!-- ========== ② 基础资料上传 ========== -->
-    <section class="card">
-      <div class="card-head">
-        <span class="card-num">2</span>
-        <div>
-          <h2 class="card-title">基础资料上传</h2>
-          <p class="card-sub">选择文件后将显示名称；系统只处理本次上传的文件。</p>
-        </div>
-      </div>
-      <div class="upload-row">
-        <div class="upload-card" data-cat="doc">
-          <h3>设计说明</h3>
-          <p class="upload-desc">支持 DOCX（老版 .doc 请先另存为 .docx），可一次选择多份。</p>
-          <button class="btn-upload" data-cat="doc">选择说明文件</button>
-          <input type="file" class="file-input" data-cat="doc" accept=".docx" multiple hidden>
-          <p class="upload-state" data-state="doc">尚未选择文件</p>
-        </div>
-        <div class="upload-card" data-cat="table">
-          <h3>数据表格</h3>
-          <p class="upload-desc">支持 XLSX（老版 .xls 请先另存为 .xlsx），可一次选择多份。</p>
-          <button class="btn-upload" data-cat="table">选择数据表格</button>
-          <input type="file" class="file-input" data-cat="table" accept=".xlsx" multiple hidden>
-          <p class="upload-state" data-state="table">尚未选择文件</p>
-        </div>
-      </div>
+  <aside id="checkPanel" class="check-drawer hidden" aria-label="项目体检">
+    <header class="check-drawer-head"><h2>项目体检</h2><button type="button" class="pref-close" id="btnCheckClose" aria-label="关闭">✕</button></header>
+    <p id="checkHead" class="check-hint">检查基于已保存的章节内容。</p>
+    <div id="checkTabs" class="check-tabs" role="tablist">
+      <button type="button" class="check-tab on" data-check-tab="consistency">一致性 <span></span></button>
+      <button type="button" class="check-tab" data-check-tab="preflight">导出体检 <span></span></button>
+      <button type="button" class="check-tab" data-check-tab="caption">题注编号 <span></span></button>
+    </div>
+    <div id="checkList" class="check-issues"></div>
+    <div id="captionActions" class="check-footer hidden"><button type="button" class="btn-secondary" id="btnCaptionApply">应用表类重排</button></div>
+    <footer class="check-footer"><button type="button" class="btn-secondary" id="btnCheckRun">重新运行</button><button type="button" class="btn-ghost" id="btnCheckReset">重置忽略</button></footer>
+  </aside>
+  <!-- ========== 生成前态：流程条 + 卡片表单 ========== -->
+  <div id="setupView">
+    <!-- 流程指示条（对齐「生成→审核编辑→导出」闭环） -->
+    <nav class="steps">
+      <div class="step"><b>1</b><div class="step-text"><span class="step-title">填写信息</span><span class="step-sub">项目与咨询单位</span></div></div>
+      <div class="step"><b>2</b><div class="step-text"><span class="step-title">准备资料</span><span class="step-sub">说明与数据表</span></div></div>
+      <div class="step"><b>3</b><div class="step-text"><span class="step-title">生成章节</span><span class="step-sub">12 个章节 MD</span></div></div>
+      <div class="step"><b>4</b><div class="step-text"><span class="step-title">审核编辑</span><span class="step-sub">在线修订 / 重生成</span></div></div>
+      <div class="step"><b>5</b><div class="step-text"><span class="step-title">汇总报告</span><span class="step-sub">DOCX + MD 成果</span></div></div>
+    </nav>
 
-      <!-- 折叠：更多资料 -->
-      <div class="form-actions">
-        <button type="button" class="btn-secondary" id="btnToggleMore">更多资料（可选）</button>
-      </div>
-      <div id="moreFiles" class="extra-fields hidden">
+    <main class="main">
+      <!-- ========== ① 项目基本信息 ========== -->
+      <section class="card">
+        <div class="card-head">
+          <span class="card-num">1</span>
+          <div>
+            <h2 class="card-title">项目基本信息</h2>
+            <p class="card-sub">信息将写入报告封面、总汇编和成果文件名。</p>
+          </div>
+        </div>
+        <form id="projectForm" class="form-row">
+          <label class="field">
+            <span>项目名称</span>
+            <input type="text" id="f_project_name" placeholder="请输入项目名称" />
+          </label>
+          <label class="field">
+            <span>咨询单位名称</span>
+            <input type="text" id="f_consultant" placeholder="请输入咨询单位名称" />
+          </label>
+          <label class="field">
+            <span>报告编制日期</span>
+            <input type="text" id="f_report_date" placeholder="如：2026年8月10日" />
+          </label>
+          <label class="field">
+            <span>设计速度（km/h）</span>
+            <select id="f_design_speed">
+              <option value="">请选择设计速度</option>
+              <option value="80">80</option>
+              <option value="60">60</option>
+              <option value="40">40</option>
+              <option value="30">30</option>
+              <option value="20">20</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>公路等级</span>
+            <select id="f_road_class">
+              <option value="一级公路">一级公路</option>
+              <option value="二级公路" selected>二级公路</option>
+              <option value="三级公路">三级公路</option>
+              <option value="四级公路">四级公路</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>评价阶段</span>
+            <select id="f_eval_stage">
+              <option value="施工图设计阶段">施工图设计阶段</option>
+              <option>初步设计阶段</option>
+              <option>工可阶段</option>
+            </select>
+          </label>
+        </form>
+        <div class="form-actions">
+          <button type="button" class="btn-secondary" id="btnToggleExtra">更多信息（可选）</button>
+          <button type="button" class="btn-primary" id="btnConfirmInfo">确认项目信息</button>
+        </div>
+
+        <!-- 折叠：扩展字段（栋哥 2026-08-20：2 排 × 3 列共 6 个信息，项目号移到最后） -->
+        <div id="extraFields" class="extra-fields hidden">
+          <div class="form-row">
+            <label class="field"><span>路线全长（km）</span>
+              <input type="number" id="f_route_length" step="0.001" placeholder="如：27.270" />
+            </label>
+            <label class="field"><span>起点桩号</span>
+              <input type="text" id="f_start_stake" placeholder="如：K0+000" />
+            </label>
+            <label class="field"><span>终点桩号</span>
+              <input type="text" id="f_end_stake" placeholder="如：K27+227.319" />
+            </label>
+          </div>
+          <div class="form-row">
+            <label class="field"><span>远景交通量（pcu/d）</span>
+              <input type="number" id="f_traffic_volume" placeholder="如：7310" />
+            </label>
+            <label class="field"><span>评价工作起止</span>
+              <input type="text" id="f_work_time" placeholder="如：2026年4月—2026年7月" />
+            </label>
+            <label class="field"><span>项目号（封面右上角）</span>
+              <input type="text" id="f_project_no" placeholder="如：260309" />
+            </label>
+          </div>
+        </div>
+      </section>
+
+      <!-- ========== ② 基础资料上传（2026-12-01 对齐商耘AI #/report 上传区：拖拽大区+格式提示+进度/成败反馈） ========== -->
+      <section class="card">
+        <div class="card-head">
+          <span class="card-num">2</span>
+          <div>
+            <h2 class="card-title">基础资料上传</h2>
+            <p class="card-sub">支持拖拽或点击上传；上传后按分类汇总显示，系统只处理本次上传的文件。</p>
+          </div>
+        </div>
         <div class="upload-row">
-          <div class="upload-card" data-cat="template">
-            <h3>通用模板</h3>
-            <p class="upload-desc">通用模板 .docx（章节目录结构来源）。</p>
-            <button class="btn-upload" data-cat="template">选择模板</button>
-            <input type="file" class="file-input" data-cat="template" accept=".doc,.docx" hidden>
-            <p class="upload-state" data-state="template">尚未选择文件</p>
+          <div class="upload-card upload-drop" data-cat="doc">
+            <svg class="drop-icon" viewBox="0 0 48 48" aria-hidden="true">
+              <path d="M38 20.5c0-.17 0-.33 0-.5 0-7.18-5.82-13-13-13-5.06 0-9.43 2.9-11.58 7.13C6.5 14.7 1 20.4 1 27.36 1 34.86 7.08 41 14.58 41H36c6.08 0 11-4.92 11-11 0-5.21-3.6-9.57-8.45-10.76l-.55-.24z" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linejoin="round" opacity=".35"/>
+              <path d="M24 44V26m0 0l-7 7m7-7l7 7" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+            <p class="drop-line">将文件拖拽到此处，或 <button type="button" class="link-btn" data-cat="doc">点击上传</button></p>
+            <p class="drop-tip">支持扩展名：doc、docx · 可一次选择多份 · 单个文件不超过 300MB</p>
+            <input type="file" class="file-input" data-cat="doc" accept=".doc,.docx" multiple hidden>
+            <div class="upload-progress hidden">
+              <div class="up-bar"><div class="up-fill"></div></div>
+              <span class="up-pct">上传中... 0%</span>
+            </div>
+            <p class="upload-state" data-state="doc">尚未选择文件</p>
           </div>
-          <div class="upload-card" data-cat="skill">
-            <h3>分章技能文档</h3>
-            <p class="upload-desc">10 个分章技能 zip/md（增强评价要点）。</p>
-            <button class="btn-upload" data-cat="skill">选择技能</button>
-            <input type="file" class="file-input" data-cat="skill" accept=".zip,.md" multiple hidden>
-            <p class="upload-state" data-state="skill">尚未选择文件</p>
+          <div class="upload-card upload-drop" data-cat="table">
+            <svg class="drop-icon" viewBox="0 0 48 48" aria-hidden="true">
+              <path d="M38 20.5c0-.17 0-.33 0-.5 0-7.18-5.82-13-13-13-5.06 0-9.43 2.9-11.58 7.13C6.5 14.7 1 20.4 1 27.36 1 34.86 7.08 41 14.58 41H36c6.08 0 11-4.92 11-11 0-5.21-3.6-9.57-8.45-10.76l-.55-.24z" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linejoin="round" opacity=".35"/>
+              <path d="M24 44V26m0 0l-7 7m7-7l7 7" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+            <p class="drop-line">将文件拖拽到此处，或 <button type="button" class="link-btn" data-cat="table">点击上传</button></p>
+            <p class="drop-tip">支持扩展名：xls、xlsx · 可一次选择多份 · 单个文件不超过 300MB</p>
+            <input type="file" class="file-input" data-cat="table" accept=".xls,.xlsx" multiple hidden>
+            <div class="upload-progress hidden">
+              <div class="up-bar"><div class="up-fill"></div></div>
+              <span class="up-pct">上传中... 0%</span>
+            </div>
+            <p class="upload-state" data-state="table">尚未选择文件</p>
           </div>
         </div>
-      </div>
 
-      <!-- 上传汇总 -->
-      <div id="uploadSummary" class="upload-summary hidden">
-        <p class="upload-summary-title">已上传 <span id="uploadCount">0</span> 份文件：</p>
-        <ul id="fileNames" class="file-names"></ul>
+        <!-- 折叠：更多资料 -->
+        <div class="form-actions">
+          <button type="button" class="btn-secondary" id="btnToggleMore">更多资料（可选）</button>
+        </div>
+        <div id="moreFiles" class="extra-fields hidden">
+          <div class="upload-row">
+            <div class="upload-card upload-drop" data-cat="template">
+              <svg class="drop-icon" viewBox="0 0 48 48" aria-hidden="true">
+                <path d="M38 20.5c0-.17 0-.33 0-.5 0-7.18-5.82-13-13-13-5.06 0-9.43 2.9-11.58 7.13C6.5 14.7 1 20.4 1 27.36 1 34.86 7.08 41 14.58 41H36c6.08 0 11-4.92 11-11 0-5.21-3.6-9.57-8.45-10.76l-.55-.24z" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linejoin="round" opacity=".35"/>
+                <path d="M24 44V26m0 0l-7 7m7-7l7 7" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+              <p class="drop-line">将文件拖拽到此处，或 <button type="button" class="link-btn" data-cat="template">点击上传</button></p>
+              <p class="drop-tip">通用模板 .docx（章节目录结构来源）· 单个文件不超过 300MB</p>
+              <input type="file" class="file-input" data-cat="template" accept=".doc,.docx" hidden>
+              <div class="upload-progress hidden">
+                <div class="up-bar"><div class="up-fill"></div></div>
+                <span class="up-pct">上传中... 0%</span>
+              </div>
+              <p class="upload-state" data-state="template">尚未选择文件</p>
+            </div>
+            <div class="upload-card upload-drop" data-cat="skill">
+              <svg class="drop-icon" viewBox="0 0 48 48" aria-hidden="true">
+                <path d="M38 20.5c0-.17 0-.33 0-.5 0-7.18-5.82-13-13-13-5.06 0-9.43 2.9-11.58 7.13C6.5 14.7 1 20.4 1 27.36 1 34.86 7.08 41 14.58 41H36c6.08 0 11-4.92 11-11 0-5.21-3.6-9.57-8.45-10.76l-.55-.24z" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linejoin="round" opacity=".35"/>
+                <path d="M24 44V26m0 0l-7 7m7-7l7 7" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+              <p class="drop-line">将文件拖拽到此处，或 <button type="button" class="link-btn" data-cat="skill">点击上传</button></p>
+              <p class="drop-tip">分章技能 zip、md，可一次选择多份（增强评价要点）</p>
+              <input type="file" class="file-input" data-cat="skill" accept=".zip,.md" multiple hidden>
+              <div class="upload-progress hidden">
+                <div class="up-bar"><div class="up-fill"></div></div>
+                <span class="up-pct">上传中... 0%</span>
+              </div>
+              <p class="upload-state" data-state="skill">尚未选择文件</p>
+            </div>
+          </div>
+        </div>
+
+        <!-- 上传汇总 -->
+        <div id="uploadSummary" class="upload-summary hidden">
+          <p class="upload-summary-title">已上传 <span id="uploadCount">0</span> 份文件：</p>
+          <ul id="fileNames" class="file-names"></ul>
+        </div>
+        <label class="template-choice"><span>报告模板预设</span>
+          <select id="templatePreset"><option value="auto">自动选择：优先用本项目上传模板</option>
+            <option value="builtin">固定使用内置通用模板</option></select>
+          <small id="templateSource" role="status">正在读取模板来源…</small>
+        </label>
+        <section class="check-panel" aria-labelledby="setupCheckTitle">
+          <h3 id="setupCheckTitle">资料完整性摘要</h3>
+          <div id="setupCheck" role="status">正在读取资料状态…</div>
+        </section>
+      </section>
+
+      <!-- ========== ③ 生成与汇总（2026-12-02：入口精简为「下一步：生成大纲」，分章生成经大纲页触发，汇总在工作台完成） ========== -->
+      <section class="card">
+        <div class="card-head">
+          <span class="card-num">3</span>
+          <div>
+            <h2 class="card-title">生成与汇总</h2>
+            <p class="card-sub">确认大纲框架后开始生成分章；分章完成后在文档工作台汇总导出报告。</p>
+          </div>
+        </div>
+
+        <div class="info-banner">
+          <p>必须先上传基础资料才能生成报告。未选择文件时，系统不会读取项目目录中的任何默认资料。</p>
+        </div>
+        <div class="info-banner warn">
+          <p>运行速度结果按附录 B 生成基础模型；缺少 B.4.9～B.4.11 或附录 C 输入时，报告保留"待补充/预核查"，不会伪造最终符合性结论。</p>
+        </div>
+
+        <div class="form-actions gen-actions">
+          <button type="button" class="btn-primary" id="btnToOutline"
+                  title="进入报告大纲预览页（12 章框架），确认后再开始生成分章">下一步：生成大纲</button>
+        </div>
+      </section>
+
+      <p class="footer-disclaimer">生成成果为报告编制初稿；正式报送前应由具备相应资质的评价人员结合全套设计文件、现场调查及规范原文复核签认。</p>
+    </main>
+  </div>
+
+  <!-- ========== 大纲预览页（2026-12-02 新增：分章生成前的中间态，纯前端） ========== -->
+  <div id="outlineView" class="hidden">
+    <main class="main">
+      <section class="card">
+        <div class="card-head">
+          <span class="card-num">📋</span>
+          <div>
+            <h2 class="card-title">报告大纲</h2>
+            <p class="card-sub" id="outlineSub">报告将按以下章节框架生成分章 Markdown；确认框架后点击「开始生成章节」。</p>
+          </div>
+        </div>
+        <section class="check-panel" aria-labelledby="outlineCheckTitle">
+          <h3 id="outlineCheckTitle">生成前资料检查</h3>
+          <div id="outlineCheck" role="status">正在读取资料状态…</div>
+        </section>
+        <section class="check-panel outline-summary" aria-label="大纲生成状态">
+          <div id="outlineSummary" class="outline-summary-line" role="status"></div>
+          <ul id="outlineRiskList" class="outline-risk-list"></ul>
+        </section>
+        <ul id="outlineTree" class="outline-tree"></ul>
+        <div class="form-actions outline-actions">
+          <button type="button" class="btn-secondary" id="btnOutlineBack">返回修改信息</button>
+          <button type="button" class="btn-secondary hidden" id="btnForceGen"
+                  title="覆盖现有章节及人工编辑，重新生成并更新核查记录">重新生成全部章节</button>
+          <button type="button" class="btn-primary" id="btnStartGen"
+                  title="按以上大纲生成分章 Markdown">开始生成章节</button>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- ========== 个性化设置（2026-12-02 新增：排版偏好 + 图表主题色，纯前端预览即时生效） ========== -->
+  <div id="prefOverlay" class="pref-overlay hidden">
+    <div class="pref-modal">
+      <div class="pref-head">
+        <h3>个性化调整</h3>
+        <button type="button" class="pref-close" id="btnPrefClose" title="关闭">✕</button>
       </div>
+      <div class="pref-body">
+        <p class="pref-label">内容排版<span class="pref-sub">（定制报告预览的排版风格）</span></p>
+        <div class="pref-layouts" id="prefLayouts"></div>
+        <p class="pref-label">图表主题色<span class="pref-sub">（决定表格、流程图等表的主题色，预览即生效）</span></p>
+        <div class="pref-themes" id="prefThemes"></div>
+        <p class="pref-note">设置保存于本浏览器，随时可改；对预览排版与配色即时生效，Word 导出仍按报告模板格式。</p>
+      </div>
+    </div>
+  </div>
+
+  <div id="historyOverlay" class="pref-overlay hidden">
+    <section class="pref-modal history-modal" role="dialog" aria-modal="true" aria-labelledby="historyTitle">
+      <header class="pref-head"><h3 id="historyTitle">本地项目与成果版本</h3>
+        <button type="button" class="pref-close" id="btnHistoryClose" aria-label="关闭">✕</button></header>
+      <div class="pref-body"><p id="historyStatus" class="check-hint">载入项目历史…</p><ul id="historyList" class="history-list"></ul></div>
     </section>
+  </div>
 
-    <!-- ========== ③ 生成与汇总 ========== -->
-    <section class="card">
-      <div class="card-head">
-        <span class="card-num">3</span>
-        <div>
-          <h2 class="card-title">生成与汇总</h2>
-          <p class="card-sub">可先生成章节检查，也可直接一键生成全部报告成果。</p>
-        </div>
+  <!-- 选择正文悬浮操作条（2026-12-03 新增，对齐商鞍AI「选择正文」交互）：
+       预览态正文/编辑态 textarea 选中文字后浮出于选区上方；
+       B/I/U 真实写回 Markdown（**粗体** / *斜体* / <u>下划线</u>，再点取消），
+       重写/扩写/缩写走 /api/ai_text（OpenAI 兼容接口，backend/.env 配置），
+       生成后弹预览确认再写回；转表格生成标准 Markdown 表格、转流程图生成
+       文本箭头链（步骤一 → 步骤二），预览态仅支持整段正文（P 段落）。 -->
+  <div id="selBar" class="sel-bar hidden" role="toolbar" aria-label="选择正文操作">
+    <button type="button" data-fmt="b" class="st-b" title="加粗（已加粗的选中内容再点取消）">B</button>
+    <button type="button" data-fmt="i" class="st-i" title="斜体（已斜体的选中内容再点取消）">I</button>
+    <button type="button" data-fmt="u" class="st-u" title="下划线（已下划线的选中内容再点取消）">U</button>
+    <span class="st-sep"></span>
+    <button type="button" data-ai="rewrite" title="AI 重写：同义润色（数字/桩号/规范引用保持不变），生成后预览确认">重写</button>
+    <button type="button" data-ai="expand" title="AI 扩写：适度充实细化，生成后预览确认">扩写</button>
+    <button type="button" data-ai="condense" title="AI 缩写：压缩冗长表述保留关键信息，生成后预览确认">缩写</button>
+    <button type="button" data-ai="table" title="AI 转表格：把选中段落整理为 Markdown 表格（整段替换，预览态仅支持正文段落）">转表格</button>
+    <button type="button" data-ai="flow" title="AI 转流程图：把段落提炼为「步骤一 → 步骤二」文本流程（整段替换，预览态仅支持正文段落）">转流程图</button>
+  </div>
+
+  <!-- AI 重写/扩写/缩写结果预览（2026-12-03）：确认「替换」才写回正文，可先编辑结果或「弃用」 -->
+  <div id="aiMask" class="ai-mask hidden">
+    <div class="ai-box" role="dialog" aria-label="AI 生成结果预览">
+      <div class="ai-hd"><span id="aiTitle">AI 结果</span>
+        <button type="button" class="ai-x" id="aiCloseX" title="关闭（等同弃用）">&times;</button></div>
+      <div class="ai-lbl">原文</div>
+      <div class="ai-orig" id="aiOrig"></div>
+      <div class="ai-lbl">AI 生成结果（可再编辑，确认后点「替换」写回；数字与桩号请人工复核）</div>
+      <div id="aiRisk" class="ai-risk hidden" role="status"></div>
+      <textarea id="aiResult" rows="7" spellcheck="false" aria-label="AI 生成结果"></textarea>
+      <div class="ai-acts">
+        <button type="button" class="btn-secondary" id="aiDiscard">弃用</button>
+        <button type="button" class="btn-primary" id="aiApply">替换</button>
       </div>
+    </div>
+  </div>
 
-      <div class="info-banner">
-        <p>必须先上传基础资料才能生成报告。未选择文件时，系统不会读取项目目录中的任何默认资料。</p>
-      </div>
-      <div class="info-banner warn">
-        <p>运行速度结果按附录 B 生成基础模型；缺少 B.4.9～B.4.11 或附录 C 输入时，报告保留"待补充/预核查"，不会伪造最终符合性结论。</p>
-      </div>
-
-      <div class="gen-row">
-        <div class="gen-card">
-          <h3>分章 Markdown <span class="badge" id="chapterBadge">0/12</span></h3>
-          <p>生成 12 个独立章节、一个总汇编，并打包下载。</p>
-          <button class="btn-gen md" id="btnGenMd" disabled title="请先上传基础资料">
-            <span class="btn-label">生成 MD 文件</span>
-            <span class="btn-sub">按章核查、便于人工修订</span>
-          </button>
-        </div>
-        <div class="gen-card">
-          <h3>完整评价报告</h3>
-          <p>一次生成 DOCX 报告、MD 总汇编及分章压缩包。</p>
-          <button class="btn-gen docx" id="btnGenDocx" disabled title="分章尚未生成，请先点击「分章 Markdown」">
-            <span class="btn-label">一键生成安全性评价报告</span>
-            <span class="btn-sub">DOCX + MD 汇总交付</span>
-          </button>
-        </div>
-      </div>
-
-      <div id="progressArea" class="progress-area hidden">
-        <div class="progress-bar"><div class="progress-fill" id="progressFill"></div></div>
-        <p class="progress-text" id="progressText">准备中…</p>
-      </div>
-
-      <div id="resultArea" class="result-area hidden">
-        <h3 class="result-title">✅ 生成完成</h3>
-        <div class="result-downloads">
-          <a class="btn-result primary" id="dlDocx" href="#">📘 下载 Word 报告（.docx）</a>
-          <a class="btn-result" id="dlFullMd" href="#">📝 下载全文 Markdown</a>
-        </div>
-        <div class="v85-note" id="v85Note"></div>
-        <details class="chapters-detail">
-          <summary>各章节 md 源文件（点击展开下载）</summary>
-          <ul id="chapterList" class="chapter-list"></ul>
-        </details>
-      </div>
-
-      <div id="errorArea" class="error-area hidden"></div>
-    </section>
-
-    <p class="footer-disclaimer">生成成果为报告编制初稿；正式报送前应由具备相应资质的评价人员结合全套设计文件、现场调查及规范原文复核签认。</p>
-  </main>
-
-  <!-- 状态点 -->
-  <span id="serverDot" class="server-dot"></span>
 </div>
 <script src="./js/pyodide_bridge.js"></script>
 <script src="./js/api-offline.js"></script>
 <script src="./js/app.js"></script>
 <script>
-  // Service Worker：离线缓存（首开联网拉取一次，之后断网可用）
   if ("serviceWorker" in navigator) {
     window.addEventListener("load", function () {
       navigator.serviceWorker.register("./sw.js").catch(function (e) {

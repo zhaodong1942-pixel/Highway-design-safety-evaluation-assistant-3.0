@@ -8,7 +8,7 @@
  *   PyBridge.isReady()            引擎是否就绪
  */
 const PyBridge = (() => {
-  const WORKER_URL = "./js/pyodide_worker.js?v=1";
+  const WORKER_URL = "./js/pyodide_worker.js?v=2";
 
   let worker = null;
   let ready = false;

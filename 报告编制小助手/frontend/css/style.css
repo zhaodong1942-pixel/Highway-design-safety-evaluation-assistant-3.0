@@ -990,3 +990,5 @@ body {
 .issue-flash { animation: issue-flash 1.2s ease-out; }
 @keyframes issue-flash { 0%,35% { background:#fff0b8; box-shadow:0 0 0 5px rgba(217,155,43,.24); } 100% { background:transparent; box-shadow:none; } }
 .check-drawer ~ * { }
+
+.ai-risk { margin: 8px 0; padding: 8px 10px; border: 1px solid var(--warn-border); border-radius: 6px; background: var(--warn-bg); color: var(--warn-text); font-size: 12.5px; line-height: 1.6; }

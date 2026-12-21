@@ -247,7 +247,7 @@
     }
   }
 
-  function upload(cat, files, card) {
+  async function upload(cat, files, card) {
     if (!pid) return;
     for (const f of files) {
       if (f.size > MAX_UPLOAD_BYTES) {
@@ -260,25 +260,21 @@
     fd.append("pid", pid);
     fd.append("category", API_CAT[cat] || "data");
     for (const f of files) fd.append("files", f);
-    const xhr = new XMLHttpRequest();
-    xhr.open("POST", "/api/upload");
-    xhr.upload.addEventListener("progress", (e) => {
-      if (e.lengthComputable) setUploadState(card, "uploading", { pct: (e.loaded / e.total) * 100 });
-    });
-    xhr.addEventListener("load", () => {
-      let j = {};
-      try { j = JSON.parse(xhr.responseText); } catch (e) { /* 非 JSON 响应按失败处理 */ }
-      if (xhr.status < 200 || xhr.status >= 300) {
-        setUploadState(card, "error", { message: "上传失败：" + (j.error || "HTTP " + xhr.status) });
+    // 使用 fetch 以便离线版 api-offline.js 可以统一拦截；桌面版仍走同一 POST /api/upload。
+    try {
+      const r = await fetch("/api/upload", { method: "POST", body: fd });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) {
+        setUploadState(card, "error", { message: "上传失败：" + (j.error || "HTTP " + r.status) });
         return;
       }
       if (j.parse_error) alert("⚠ 文件已保存，但数据解析失败：\n" + (j.parse_error.split("\n")[0] || "格式不支持")
         + "\n\n请检查文件格式，或转换为 .docx / .xlsx 后重新上传。");
       setUploadState(card, "done", { count: files.length });
       refreshUploadSummary();
-    });
-    xhr.addEventListener("error", () => setUploadState(card, "error", { message: "上传失败：网络错误，请检查服务是否运行" }));
-    xhr.send(fd);
+    } catch (e) {
+      setUploadState(card, "error", { message: "上传失败：网络错误，请检查服务是否运行" });
+    }
   }
 
   function renderTemplateSource(st) {
@@ -317,7 +313,14 @@
     const grid = $("#figureGrid"); grid.innerHTML = "";
     (f.generated || []).forEach((item) => {
       const card = document.createElement("div"); card.className = "figure-card";
-      const img = document.createElement("img"); img.src = "/api/figure/" + encodeURIComponent(pid) + "/" + encodeURIComponent(item.file); img.alt = item.title; img.loading = "lazy";
+      const img = document.createElement("img"); img.alt = item.title; img.loading = "lazy";
+      const url = "/api/figure/" + encodeURIComponent(pid) + "/" + encodeURIComponent(item.file);
+      // 离线版通过 api-offline 获取 Blob；桌面版直接使用服务端图片地址。
+      if (window.__offline && typeof window.__offline.figureBlobUrl === "function") {
+        window.__offline.figureBlobUrl(url).then((u) => { if (u) img.src = u; }).catch(() => { img.src = url; });
+      } else {
+        img.src = url;
+      }
       const caption = document.createElement("p"); caption.textContent = "第 " + item.no + " 章 · " + item.title;
       card.append(img, caption); grid.appendChild(card);
     });

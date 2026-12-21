@@ -1,5 +1,6 @@
 [
  "py/backend/ai_edit.py",
+ "py/backend/checker.py",
  "py/backend/config.py",
  "py/backend/docs/MDSS.md",
  "py/backend/docs/docx_format_rules.md",

@@ -40,7 +40,7 @@
     │   └── manifest.json        # 本地化清单（路径 / sha256 / 状态）
     ├── pywheels/                # 纯 Python wheel（本地安装，不连 PyPI）
     │   └── manifest.json        # 安装顺序清单
-    ├── engine_files.json        # 引擎源码注入清单（44 个文件，build_pwa.py 生成）
+    ├── engine_files.json        # 引擎源码注入清单（47 个文件，build_pwa.py 生成）
     ├── serve.py / server.js     # 本地静态服务（Python / Node 两种兜底，仅绑 127.0.0.1）
     ├── serve_cloud.py           # 云端/局域网入口（0.0.0.0 + $PORT + keep-alive，见 §8）
     └── 启动离线版.bat            # Windows 一键启动（自动选端口 + 开浏览器）
@@ -68,7 +68,7 @@ Windows 同事最简方式：双击 **`启动离线版.bat`**（无 Python 时�
 | `pyodide/` 核心（pyodide.js / .asm.js / .asm.wasm / python_stdlib.zip / lock） | 本地 | ~11 MB | Cache-First |
 | `pyodide/` wasm wheel 14 个（lxml、micropip、matplotlib 闭包：numpy/pillow/fonttools…） | 本地 | ~17 MB | Cache-First |
 | `pywheels/` 纯 Python wheel 5 个（openpyxl、python-docx、pypdf、et_xmlfile、typing_extensions） | 本地 | ~1 MB | Cache-First |
-| `py/` 引擎源码 44 个 + 字体 9.3 MB + 模板 0.9 MB | 本地 | ~11 MB | Cache-First |
+| `py/` 引擎源码 47 个 + 字体 9.3 MB + 模板 0.9 MB | 本地 | ~11 MB | Cache-First |
 | 用户上传文件 / 生成成果 | 浏览器内存（Pyodide MEMFS） | — | 不落盘，刷新即清空 |
 | 跨域请求 | — | — | **不缓存**（运行期零第三方 CDN 依赖） |
 
@@ -88,8 +88,8 @@ Windows 同事最简方式：双击 **`启动离线版.bat`**（无 Python 时�
 | `py/engine_bridge.py` | 伪 subprocess | 把 `subprocess.run` 替换为进程内「加载脚本 + 注入 argv + 调 main() + 捕获输出」，分章技能因此可用 |
 | `py/engine_bridge.py` | 路径重定向 | `DATA_DIR=/pyodide_code/data`；`DEFAULT_TEMPLATE` 指向内置模板；`GOLDEN_*` 置空（无 golden 样例时自动跳过校验） |
 | `py/engine_bridge.py` | 中文字体 | 预注册 SimHei 并设置 `plt.rcParams`；`chapters` 内硬编码的 Windows 字体路径查找失败不会覆盖它 |
-| `js/api-offline.js` | 端点映射 | health / project / upload / project_status / generate_chapters / assemble_docx / generate / download |
-| `engine_files.json` | 注入清单 | 44 个引擎文件（`.py` + `docs/*.md`），Worker 按此写入虚拟 FS |
+| `js/api-offline.js` | 端点映射 | health / project / projects / upload / delete_upload / template_preset / project_status / project versions / check / chapter / save_chapter / generate_chapters / generate_chapter / assemble_docx / ai_text / figures / download / version |
+| `engine_files.json` | 注入清单 | 47 个引擎文件（`.py` + `docs/*.md`），Worker 按此写入虚拟 FS |
 
 ## 5. 与桌面版的功能对照
 
