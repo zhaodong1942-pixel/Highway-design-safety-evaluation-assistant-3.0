@@ -420,12 +420,12 @@ def generate(pid: str = Form(..., pattern=_PID_PATTERN), form_json: str = Form("
         # 此前仅报 5~10 章，第11章技能失败被静默回退内置生成器（gen_ch11 硬编码
         # ？占位汇总表），导致"安全性评价问题和建议汇总"表无数据且无任何提示。
         skill_failed = [c["no"] for c in ch_results
-                        if c["no"] in (5, 6, 7, 8, 9, 10, 11) and not c.get("skill")]
+                        if c["no"] in (5, 6, 7, 8, 9, 10, 11) and not c.get("skill") and not c.get("review_replaced")]
         # 失败原因明细（栋哥 2026-08-20：前端展示具体错误，便于排查"为什么失败"）
         skill_failed_msgs = {
             c["no"]: c.get("error") or "技能执行失败"
             for c in ch_results
-            if c["no"] in (5, 6, 7, 8, 9, 10, 11) and not c.get("skill")
+            if c["no"] in (5, 6, 7, 8, 9, 10, 11) and not c.get("skill") and not c.get("review_replaced")
         }
         # 第1~3章一致性校验结果（generate_all 已自动执行，未配置 golden 时为 None）
         consistency = next((c.get("consistency") for c in ch_results
@@ -592,11 +592,11 @@ def _generate_chapters_task(pid, form):
             # 顶层技能上报（P0-2）：供 /api/project/{pid} 轮询时给失败章红色高亮
             # 并展示原因；口径同 /api/generate（仅 5~11 章）
             skill_failed = [c["no"] for c in ch_results
-                            if c["no"] in (5, 6, 7, 8, 9, 10, 11) and not c.get("skill")]
+                            if c["no"] in (5, 6, 7, 8, 9, 10, 11) and not c.get("skill") and not c.get("review_replaced")]
             skill_failed_msgs = {
                 c["no"]: c.get("error") or "技能执行失败"
                 for c in ch_results
-                if c["no"] in (5, 6, 7, 8, 9, 10, 11) and not c.get("skill")
+                if c["no"] in (5, 6, 7, 8, 9, 10, 11) and not c.get("skill") and not c.get("review_replaced")
             }
             project_name = form.get("project_name") or data.get("project_name") or "公路项目"
             storage.set_meta(pid, status="chapters_ready", project_name=project_name, form=form,
@@ -686,8 +686,12 @@ def generate_chapter(pid: str = Form(..., pattern=_PID_PATTERN), no: int = Form(
         used_skill = bool(sr and sr.get("ok") and sr.get("md"))
         ch = next(c for c in chapters.CHAPTERS if c["no"] == no)
         gen = chapters.GEN_MAP[no]
+        from engine import reliability
+        placeholder, replaced = reliability.apply_to_chapter(no, "", data, form, v85_result)
         # 分支写法与 generate_all 一致：12 章多 out_md_dir，4/6/11 章带 v85_result
-        if used_skill:
+        if replaced:
+            md = placeholder
+        elif used_skill:
             md = sr["md"]
         elif no == 12:
             md = gen(data, form, v85_result, md_dir)
@@ -695,6 +699,10 @@ def generate_chapter(pid: str = Form(..., pattern=_PID_PATTERN), no: int = Form(
             md = gen(data, form, v85_result)
         else:
             md = gen(data, form)
+        if not replaced:
+            md, _ = reliability.apply_to_chapter(no, md, data, form, v85_result)
+        if replaced:
+            used_skill = False
         path = os.path.join(md_dir, ch["file"])
         with open(path, "w", encoding="utf-8") as f:
             f.write(chapters.number_headings(no, md))
@@ -707,6 +715,8 @@ def generate_chapter(pid: str = Form(..., pattern=_PID_PATTERN), no: int = Form(
             "review_missing": storage.review_missing(md),
             "review_consistency": {"status": "outdated"},
         }
+        if no >= 3:
+            ready[str(no)]["review_reliability"] = reliability.assess(data, form, v85_result)["chapters"][no]
         if no in (4, 12):
             ready[str(no)]["review_v85"] = _v85_review(v85_result)
         updates = {"chapters_ready": ready}
@@ -715,7 +725,7 @@ def generate_chapter(pid: str = Form(..., pattern=_PID_PATTERN), no: int = Form(
             failed = set(meta.get("skills_failed")
                          or (meta.get("output") or {}).get("skills_failed") or [])
             msgs = dict(meta.get("skills_failed_msgs") or {})
-            if used_skill:
+            if used_skill or replaced:
                 failed.discard(no)
                 msgs.pop(str(no), None)
             else:

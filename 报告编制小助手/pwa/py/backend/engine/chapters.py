@@ -1659,7 +1659,9 @@ def generate_all(project, data, form, v85_result, out_md_dir, progress=None,
     - files: 上传文件 {文件名: 路径}（技能需要原始 xlsx/docx）
     - skill_work_dir: 技能中间文件目录
     """
+    from engine import reliability
     os.makedirs(out_md_dir, exist_ok=True)
+    review = reliability.assess(data, form, v85_result)["chapters"]
     skill_results = {}
     if skills_enabled:
         try:
@@ -1683,7 +1685,10 @@ def generate_all(project, data, form, v85_result, out_md_dir, progress=None,
         gen = GEN_MAP.get(ch["no"])
         sr = skill_results.get(ch["no"])
         used_skill = False
-        if sr and sr.get("ok") and sr.get("md"):
+        placeholder, replaced = reliability.apply_to_chapter(ch["no"], "", data, form, v85_result)
+        if replaced:
+            md = placeholder
+        elif sr and sr.get("ok") and sr.get("md"):
             md = sr["md"]
             used_skill = True
         elif gen:
@@ -1695,6 +1700,8 @@ def generate_all(project, data, form, v85_result, out_md_dir, progress=None,
                 md = gen(data, form)
         else:
             md = "## %s %s\n\n（该章内容待补充）" % (ch["no"], ch["title"])
+        if not replaced:
+            md, _ = reliability.apply_to_chapter(ch["no"], md, data, form, v85_result)
         # 编号写盘（对齐商耘AI 交付样式）；一致性校验仍用未编号原文 md_src
         md_out = number_headings(ch["no"], md)
         path = os.path.join(out_md_dir, ch["file"])
@@ -1702,7 +1709,9 @@ def generate_all(project, data, form, v85_result, out_md_dir, progress=None,
             f.write(md_out)
         results.append({"no": ch["no"], "title": ch["title"], "file": ch["file"],
                         "md": md_out, "md_src": md, "path": path, "skill": used_skill,
-                        "error": (sr or {}).get("error") or ""})
+                        "review_replaced": replaced,
+                        "review_reliability": review.get(ch["no"]),
+                        "error": ("结论待核定，已生成复核提示" if replaced else (sr or {}).get("error") or "")})
     # ---- 一致性校验（MDSS；第1~3章合并校验，第4~12章按章校验；未配置 golden 自动跳过） ----
     try:
         from config import GOLDEN_CH1_3, GOLDEN_CHAPTERS, CONSISTENCY_ALLOW

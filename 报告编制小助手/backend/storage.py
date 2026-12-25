@@ -403,6 +403,8 @@ def set_chapters_ready(pid, results, upload_version=None, v85=None):
                 "review_missing": review_missing(r.get("md") or ""),
                 "review_consistency": review_consistency(r.get("consistency")),
             }
+            if r.get("review_reliability"):
+                ready[no]["review_reliability"] = r["review_reliability"]
             if v85 is not None and no in ("4", "12"):
                 ready[no]["review_v85"] = v85
         meta["chapters_ready"] = ready

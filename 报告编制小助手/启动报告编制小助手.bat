@@ -18,10 +18,10 @@ echo ============================================================
 echo.
 
 if exist "%VENV_PY%" (
-    "%VENV_PY%" -m pip show fastapi >nul 2>&1
+    "%VENV_PY%" -m pip show fastapi matplotlib >nul 2>&1
     if errorlevel 1 (
         echo [首次运行] 安装依赖 fastapi/uvicorn/python-docx/openpyxl/pdfplumber ...
-        "%VENV_PY%" -m pip install fastapi uvicorn python-multipart python-docx openpyxl pdfplumber pypdf -q
+        "%VENV_PY%" -m pip install fastapi uvicorn python-multipart python-docx openpyxl pdfplumber pypdf matplotlib -q
     )
     "%VENV_PY%" main.py
 ) else (

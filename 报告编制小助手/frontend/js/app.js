@@ -863,6 +863,7 @@
       file: String((ready[k] || {}).path || "").split(/[\\/]/).pop(),
       edited: !!(ready[k] || {}).edited,
       skill: !!(ready[k] || {}).skill,
+      reliability: (ready[k] || {}).review_reliability,
     }));
     const cnt = Object.values(ready).filter((v) => v && v.ok).length;
     wsAvailable = cnt > 0;
@@ -1345,6 +1346,9 @@
         + (Number(paperNo) === Number(c.no) ? " sel" : "");
       // 章节状态徽标：已人工编辑 / 内置引擎生成（技能章不标，为默认口径）
       let badges = "";
+      if (c.reliability) badges += '<span class="ch-badge" title="'
+        + esc((c.reliability.reasons || []).join("；") || "需专业复核") + '">'
+        + esc(c.reliability.status) + '</span>';
       if (c.edited) badges += '<span class="ch-badge edited" title="该章已人工编辑，导出按编辑后内容">已编辑</span>';
       if (c.skill === false && c.no >= 5 && c.no <= 11) {
         badges += '<span class="ch-badge builtin" title="本章由内置引擎生成（未使用分章技能）">内置</span>';
@@ -1451,8 +1455,30 @@
     if (ready && Object.keys(form).some((key) => String(form[key] || "") !== String((st.form || {})[key] || ""))) {
       row("表单已调整", "当前表单与上次生成记录不同；现有章节仍对应上次生成的信息", true);
     }
-    const html = '<p class="check-hint">按当前资料识别情况提示缺项；各专业资料仍需结合项目范围确认。</p><ul class="check-list">' + rows.join("") + '</ul>';
-    ["#setupCheck", "#outlineCheck"].forEach((id) => { $(id).innerHTML = html; });
+    const html = '<p class="check-hint">按当前资料识别情况提示缺项；各专业资料仍需结合项目范围确认。</p><ul class="check-list">' + rows.join("") + '</ul>'
+      + '<button type="button" class="btn-secondary applicability-btn">查看规范适用性</button><pre class="applicability-result hidden"></pre>';
+    ["#setupCheck", "#outlineCheck"].forEach((id) => {
+      const box = $(id);
+      box.innerHTML = html;
+      box.querySelector(".applicability-btn").addEventListener("click", async () => {
+        const output = box.querySelector(".applicability-result");
+        output.classList.remove("hidden");
+        output.textContent = "正在检查…";
+        const fd = new FormData();
+        fd.append("pid", pid);
+        fd.append("form_json", JSON.stringify(collectForm()));
+        try {
+          const response = await fetch("/api/assessment_preflight", { method: "POST", body: fd });
+          const result = await response.json();
+          if (!response.ok) throw new Error(result.error || "检查失败");
+          const rules = result.applicability.rules;
+          output.textContent = Object.values(rules).map((rule) => rule.reference + " · "
+            + (rule.applicable === true ? "条件匹配，仍需计算与复核" : rule.applicable === false ? "需核定适用性" : "需人工核定")
+            + "\n" + rule.scope
+            + (rule.reasons.length ? "\n" + rule.reasons.join("；") : "")).join("\n\n");
+        } catch (e) { output.textContent = e.message || "检查失败"; }
+      });
+    });
   }
 
   function renderReview() {

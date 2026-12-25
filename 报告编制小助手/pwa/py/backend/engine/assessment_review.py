@@ -6,6 +6,7 @@ from bisect import bisect_right
 from collections import defaultdict
 
 from . import v85_engine
+from . import reliability
 from .rules import V85_INIT
 
 
@@ -53,7 +54,8 @@ def preflight(data, form=None):
     for field, label, chapter in (("bridges", "桥梁", 7), ("tunnels", "隧道", 8), ("junctions", "平交", 9)):
         if not values.get(field):
             add("info", field, "未识别" + label + "明细，请确认项目是否涉及", [chapter])
-    return {"issues": issues, "warning_count": sum(i["level"] == "warning" for i in issues)}
+    return {"issues": issues, "warning_count": sum(i["level"] == "warning" for i in issues),
+            "applicability": reliability.assess(data, form)}
 
 
 def v85_trace(result, files, form, data=None):

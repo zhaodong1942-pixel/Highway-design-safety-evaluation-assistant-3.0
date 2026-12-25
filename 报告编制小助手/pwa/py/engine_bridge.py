@@ -444,10 +444,10 @@ def generate_chapters(pid, form_json="{}", force=False, progress_cb=None):
             data.get("project_name", ""), data, form, v85_result, md_dir,
             progress, files=files, skill_work_dir=skill_dir)
         ready = storage.set_chapters_ready(pid, ch_results, upver, v85=_v85_review(v85_result))
-        skill_failed = [c["no"] for c in ch_results if c["no"] in (5, 6, 7, 8, 9, 10, 11) and not c.get("skill")]
+        skill_failed = [c["no"] for c in ch_results if c["no"] in (5, 6, 7, 8, 9, 10, 11) and not c.get("skill") and not c.get("review_replaced")]
         skill_failed_msgs = {c["no"]: c.get("error") or "技能执行失败"
                              for c in ch_results
-                             if c["no"] in (5, 6, 7, 8, 9, 10, 11) and not c.get("skill")}
+                               if c["no"] in (5, 6, 7, 8, 9, 10, 11) and not c.get("skill") and not c.get("review_replaced")}
         project_name = form.get("project_name") or data.get("project_name") or "公路项目"
         storage.set_meta(pid, status="chapters_ready", project_name=project_name, form=form,
                          v85_ok=v85_result.get("ok"), v85_error=v85_result.get("error"),
@@ -512,7 +512,11 @@ def generate_chapter(pid, no, form_json="{}"):
         used_skill = bool(sr and sr.get("ok") and sr.get("md"))
         ch = next(c for c in chapters.CHAPTERS if c["no"] == no)
         gen = chapters.GEN_MAP[no]
-        if used_skill:
+        from engine import reliability
+        placeholder, replaced = reliability.apply_to_chapter(no, "", data, form, v85_result)
+        if replaced:
+            md = placeholder
+        elif used_skill:
             md = sr["md"]
         elif no == 12:
             md = gen(data, form, v85_result, md_dir)
@@ -520,6 +524,10 @@ def generate_chapter(pid, no, form_json="{}"):
             md = gen(data, form, v85_result)
         else:
             md = gen(data, form)
+        if not replaced:
+            md, _ = reliability.apply_to_chapter(no, md, data, form, v85_result)
+        if replaced:
+            used_skill = False
         path = os.path.join(md_dir, ch["file"])
         with open(path, "w", encoding="utf-8") as f:
             f.write(chapters.number_headings(no, md))
@@ -529,13 +537,15 @@ def generate_chapter(pid, no, form_json="{}"):
                           "gen_at": time.strftime("%Y-%m-%d %H:%M:%S"),
                           "review_missing": storage.review_missing(md),
                           "review_consistency": {"status": "outdated"}}
+        if no >= 3:
+            ready[str(no)]["review_reliability"] = reliability.assess(data, form, v85_result)["chapters"][no]
         if no in (4, 12):
             ready[str(no)]["review_v85"] = _v85_review(v85_result)
         updates = {"chapters_ready": ready}
         if no in (5, 6, 7, 8, 9, 10, 11):
             failed = set(meta.get("skills_failed") or [])
             msgs = dict(meta.get("skills_failed_msgs") or {})
-            if used_skill:
+            if used_skill or replaced:
                 failed.discard(no)
                 msgs.pop(str(no), None)
             else:

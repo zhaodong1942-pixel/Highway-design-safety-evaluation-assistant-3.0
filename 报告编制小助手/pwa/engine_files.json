@@ -8,6 +8,7 @@
  "py/backend/docs/prompt_template_ch1_3.md",
  "py/backend/engine/__init__.py",
  "py/backend/engine/assessment_review.py",
+ "py/backend/engine/reliability.py",
  "py/backend/engine/calcs.py",
  "py/backend/engine/chapters.py",
  "py/backend/engine/consistency_check.py",
