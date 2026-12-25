@@ -121,6 +121,10 @@
       const res = unwrap(await rpc("generate_chapters", pid, formJson, force, progressCb()));
       return res.error ? fail(res.error, 500) : json(res.value);
     }
+    if (path === "/api/assessment_preflight" && method === "POST") {
+      const res = unwrap(await rpc("assessment_preflight", pid, fdValue(fd, "form_json", "{}")));
+      return res.error ? fail(res.error, 400) : json(res.value);
+    }
     if (path === "/api/generate_chapter" && method === "POST") {
       const res = unwrap(await rpc("generate_chapter", pid, fdValue(fd, "no", 0), fdValue(fd, "form_json", "{}")));
       return res.error ? fail(res.error, 500) : json(res.value);

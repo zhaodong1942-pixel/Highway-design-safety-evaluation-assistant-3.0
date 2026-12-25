@@ -24,7 +24,7 @@ from config import FRONTEND_DIR, HOST, PORT
 import storage
 import ai_edit
 import checker
-from engine import data_model, chapters
+from engine import data_model, chapters, assessment_review
 from engine.calcs import run_v85
 from generator import md_gen, docx_gen
 
@@ -197,6 +197,20 @@ def project_status(pid: str = Path(..., pattern=_PID_PATTERN)):
 @app.get("/api/projects")
 def list_projects():
     return {"projects": storage.list_projects()}
+
+
+@app.post("/api/assessment_preflight")
+def assessment_preflight(pid: str = Form(..., pattern=_PID_PATTERN), form_json: str = Form("{}")):
+    if not storage.get_meta(pid):
+        return JSONResponse({"error": "项目会话不存在"}, status_code=404)
+    try:
+        form = json.loads(form_json)
+        if not isinstance(form, dict):
+            raise ValueError()
+    except ValueError:
+        return JSONResponse({"error": "表单数据格式错误"}, status_code=400)
+    files = {k: v["path"] for k, v in storage.list_uploads(pid, "data").items()}
+    return assessment_review.preflight(data_model.extract_project_data(files), form)
 @app.post("/api/check")
 def api_check(pid: str = Form(..., pattern=_PID_PATTERN), kinds: str = Form("consistency,preflight,caption")):
     """项目体检：只读取 meta 与已保存章节，不调用解析、计算或生成。"""
@@ -329,6 +343,7 @@ def _prepare_context(pid, form):
     else:
         v85_result["error"] = "未上传直线曲线转角表或纵坡竖曲线表（xlsx）"
     data["_v85"] = v85_result
+    assessment_review.save_v85_trace(root, v85_result, files, form, data)
     return files, data, v85_result, root, md_dir, out_dir, skill_dir
 
 def _v85_review(result):
@@ -943,6 +958,11 @@ def _route_length_m(s):
 # ---------------- 下载 ----------------
 @app.get("/api/download/{pid}")
 def download(pid: str = Path(..., pattern=_PID_PATTERN), kind: str = "docx", chapter: str = ""):
+    if kind == "v85_trace":
+        path = os.path.join(storage.project_root(pid), "v85_trace.json")
+        if not storage.get_meta(pid) or not os.path.isfile(path):
+            return JSONResponse({"error": "请先生成章节"}, status_code=404)
+        return FileResponse(path, filename="v85_trace.json", media_type="application/json")
     meta = storage.get_meta(pid)
     if not meta:
         return JSONResponse({"error": "项目会话不存在"}, status_code=404)

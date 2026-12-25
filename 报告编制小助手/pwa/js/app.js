@@ -730,6 +730,20 @@
       $("#f_project_name").focus();
       return;
     }
+    const checkForm = new FormData();
+    checkForm.append("pid", pid);
+    checkForm.append("form_json", JSON.stringify(form));
+    try {
+      const response = await fetch("/api/assessment_preflight", { method: "POST", body: checkForm });
+      const check = await response.json();
+      if (!response.ok) throw new Error(check.error || "生成前检查失败");
+      const warnings = (check.issues || []).filter((issue) => issue.level === "warning");
+      if (warnings.length && !confirm("生成前发现以下需核实项：\n" + warnings.map((issue) =>
+        issue.message + "（第" + issue.chapters.join("、") + "章）").join("\n") + "\n仍继续生成？")) return;
+    } catch (e) {
+      alert(e.message || "生成前检查失败，请重试");
+      return;
+    }
     busy = true;
     setGenBusy(true);
     $("#progressArea").classList.remove("hidden");
@@ -1354,9 +1368,12 @@
         'title="按内置引擎重新生成本章（分章技能单章调用为后续版本，暂不接入）">↻</button>' +
         '<a class="toc-btn" href="/api/download/' + enc + '?kind=chapter&chapter=' +
         encodeURIComponent(c.file) + '" title="下载本章 MD">⤓</a></span></div>' +
+        (c.no === 4 ? '<a class="trace-download" href="/api/download/' + enc + '?kind=v85_trace">下载 V85 计算记录</a>' : "") +
         (failed ? '<p class="toc-fail-reason">⚠ ' + esc(failMsg) + "</p>" : "") +
         '<ul class="toc-sub' + (open && secs && secs.length ? " open" : "") + '">' + subHtml + "</ul>";
       // 行点击：箭头=收起/展开，↻=重生成，其余=打开本章
+      const traceLink = li.querySelector(".trace-download");
+      if (traceLink) traceLink.addEventListener("click", (e) => e.stopPropagation());
       li.querySelector(".toc-row").addEventListener("click", (e) => {
         const act = e.target.closest("[data-act]");
         const actName = act ? act.dataset.act : "open";

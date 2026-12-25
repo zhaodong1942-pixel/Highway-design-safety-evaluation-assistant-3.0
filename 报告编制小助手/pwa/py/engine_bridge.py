@@ -206,7 +206,23 @@ def _prepare_context(pid, form):
     else:
         v85_result["error"] = "未上传直线曲线转角表或纵坡竖曲线表（xlsx）"
     data["_v85"] = v85_result
+    from engine import assessment_review
+    assessment_review.save_v85_trace(root, v85_result, files, form, data)
     return files, data, v85_result, root, md_dir, out_dir, skill_dir
+
+
+def assessment_preflight(pid, form_json="{}"):
+    if not storage.get_meta(pid):
+        return {"error": "项目会话不存在"}
+    try:
+        form = json.loads(form_json)
+        if not isinstance(form, dict):
+            raise ValueError()
+    except ValueError:
+        return {"error": "表单数据格式错误"}
+    from engine import assessment_review
+    files = {k: v["path"] for k, v in storage.list_uploads(pid, "data").items()}
+    return assessment_review.preflight(data_model.extract_project_data(files), form)
 
 
 def _v85_review(result):
@@ -706,7 +722,9 @@ def _output_path(pid, kind="docx", chapter=""):
     if not meta:
         return None, "项目会话不存在"
     out = meta.get("output") or {}
-    if kind == "docx":
+    if kind == "v85_trace":
+        path = os.path.join(storage.project_root(pid), "v85_trace.json")
+    elif kind == "docx":
         path = out.get("docx")
         if meta.get("status") != "done":
             return None, "完整报告尚未生成"

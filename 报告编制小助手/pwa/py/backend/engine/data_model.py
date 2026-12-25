@@ -321,11 +321,18 @@ def extract_project_data(uploaded_files):
             elif cat == "roadbed":
                 _extract_roadbed(text, data)
         elif is_xlsx(fn):
-            xlsx_tables.append({"file": fn, "cat": cat, **(_extract_from_xlsx(path))})
+            parsed = _extract_from_xlsx(path)
+            for sheet in parsed["sheets"]:
+                sheet["source_file"] = fn
+            xlsx_tables.append({"file": fn, "cat": cat, **parsed})
 
     # 桥梁/隧道/交叉表
     for t in xlsx_tables:
         cat = t["cat"]
+        if cat in ("plan_table", "grade_table"):
+            key = "plan_sheets" if cat == "plan_table" else "grade_sheets"
+            data.setdefault(key, []).extend(t["sheets"])
+            continue
         for tbl in t["tables"]:
             items = _clean_items(tbl["items"])
             if cat == "bridge":
@@ -334,10 +341,6 @@ def extract_project_data(uploaded_files):
                 data.setdefault("tunnels", []).extend(items)
             elif cat == "junction":
                 data.setdefault("junctions", []).extend(items)
-            elif cat == "plan_table":
-                data["plan_sheets"] = t["sheets"]
-            elif cat == "grade_table":
-                data["grade_sheets"] = t["sheets"]
             elif cat == "clearance":
                 data["clearance_tables"] = t["tables"]
             elif cat == "superelevation":
