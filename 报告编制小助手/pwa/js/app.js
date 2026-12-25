@@ -1009,7 +1009,8 @@
     const after = countTableRows(newMd);
     if (before !== after &&
         !confirm("检测到表格行数变化（" + before + " 行 → " + after + " 行）。\n"
-          + "表格行常与 V85 计算及汇总表联动，改动可能造成前后不一致。\n确定保存？")) {
+          + "表格行常与 V85 计算及汇总表联动，改动可能造成前后不一致。\n"
+          + "建议先在「附图与成果版本」下载分章 ZIP 备份，再保存。\n确定保存？")) {
       return;
     }
     try {
@@ -1804,7 +1805,8 @@
     const after = countTableRows(content);
     if (before !== after &&
         !confirm("检测到表格行数变化（" + before + " 行 → " + after + " 行）。\n"
-          + "表格行常与 V85 计算及汇总表联动，改动可能造成前后不一致。\n确定保存？")) {
+          + "表格行常与 V85 计算及汇总表联动，改动可能造成前后不一致。\n"
+          + "建议先在「附图与成果版本」下载分章 ZIP 备份，再保存。\n确定保存？")) {
       return;
     }
     const fd = new FormData();

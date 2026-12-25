@@ -617,13 +617,10 @@ def _recover_interrupted_generations():
 @app.post("/api/generate_chapter")
 def generate_chapter(pid: str = Form(..., pattern=_PID_PATTERN), no: int = Form(...),
                      form_json: str = Form("{}")):
-    """单章重生成（内置引擎口径）：复用 _prepare_context 取上下文（表单优先合并
-    逻辑与整本生成完全一致），调用 GEN_MAP[no] 重新生成该章 md 并写回 md/ 目录，
-    仅更新 chapters_ready 中该章条目（其余章缓存与 chapters_version 均不动）。
-
-    说明：分章技能脚本的单章调用（skills_runner 单章入口）为后续 P1，本次不做，
-    本接口一律走内置生成器（即 generate_all 中技能失败时的回退口径），
-    重生成章的 skill 标记相应置 False。
+    """单章重生成（P1：技能优先，失败回退内置）：复用 _prepare_context 取上下文
+    （表单优先合并逻辑与整本生成完全一致），调用 skills_runner.run_one 或 GEN_MAP[no]
+    重新生成该章 md 并写回 md/ 目录，仅更新 chapters_ready 中该章条目
+    （其余章缓存与 chapters_version 均不动）。
     """
     meta = storage.get_meta(pid)
     if not meta:
@@ -649,10 +646,35 @@ def generate_chapter(pid: str = Form(..., pattern=_PID_PATTERN), no: int = Form(
     try:
         # 上下文与整本生成完全一致（表单优先合并 + V85）
         files, data, v85_result, root, md_dir, out_dir, skill_dir = _prepare_context(pid, form)
+        # P1：单章调用分章技能（口径同 generate_all），失败自动回退内置生成器
+        sr = None
+        if no in (1, 2, 3, 5, 6, 7, 8, 9, 10, 11):
+            try:
+                from engine import skills_runner
+                builtin_mds = None
+                if no in (1, 2, 3):
+                    builtin_mds = {n: chapters.GEN_MAP[n](data, form) for n in (1, 2, 3)}
+                chapter_mds = None
+                if no == 11:
+                    chapter_mds = {}
+                    for n in (5, 6, 7, 8, 9, 10):
+                        c = next((x for x in chapters.CHAPTERS if x["no"] == n), None)
+                        if c:
+                            p = os.path.join(md_dir, c["file"])
+                            if os.path.isfile(p):
+                                with open(p, encoding="utf-8") as f:
+                                    chapter_mds[n] = f.read()
+                sr = skills_runner.run_one(no, data, form, v85_result, files, skill_dir,
+                                           builtin_mds=builtin_mds, chapter_mds=chapter_mds)
+            except Exception as e:
+                sr = {"ok": False, "md": "", "error": "技能调度异常: %s" % e}
+        used_skill = bool(sr and sr.get("ok") and sr.get("md"))
         ch = next(c for c in chapters.CHAPTERS if c["no"] == no)
         gen = chapters.GEN_MAP[no]
         # 分支写法与 generate_all 一致：12 章多 out_md_dir，4/6/11 章带 v85_result
-        if no == 12:
+        if used_skill:
+            md = sr["md"]
+        elif no == 12:
             md = gen(data, form, v85_result, md_dir)
         elif no in (4, 6, 11):
             md = gen(data, form, v85_result)
@@ -665,7 +687,7 @@ def generate_chapter(pid: str = Form(..., pattern=_PID_PATTERN), no: int = Form(
         storage.invalidate_consistency(ready, no)
         ready[str(no)] = {
             "ok": True, "path": path, "size": os.path.getsize(path),
-            "title": ch["title"], "skill": False,
+            "title": ch["title"], "skill": used_skill,
             "gen_at": time.strftime("%Y-%m-%d %H:%M:%S"),
             "review_missing": storage.review_missing(md),
             "review_consistency": {"status": "outdated"},
@@ -673,19 +695,23 @@ def generate_chapter(pid: str = Form(..., pattern=_PID_PATTERN), no: int = Form(
         if no in (4, 12):
             ready[str(no)]["review_v85"] = _v85_review(v85_result)
         updates = {"chapters_ready": ready}
-        # 仅 5~11 章上报内置重生成原因，和章节缓存一并更新。
+        # 仅 5~11 章同步技能失败状态，和章节缓存一并更新（成功则清除旧失败记录）
         if no in (5, 6, 7, 8, 9, 10, 11):
             failed = set(meta.get("skills_failed")
                          or (meta.get("output") or {}).get("skills_failed") or [])
             msgs = dict(meta.get("skills_failed_msgs") or {})
-            failed.add(no)
-            msgs[str(no)] = "内置引擎重新生成（分章技能单章调用为后续 P1，暂未接入）"
+            if used_skill:
+                failed.discard(no)
+                msgs.pop(str(no), None)
+            else:
+                failed.add(no)
+                msgs[str(no)] = (sr or {}).get("error") or "内置引擎重新生成（分章技能执行失败）"
             updates.update(skills_failed=sorted(failed), skills_failed_msgs=msgs)
         storage.set_meta(pid, **updates)
         storage.touch_project(pid, stage="review", action="重生成第%d章" % no, event_type="regenerate_chapter",
                               summary="第%d章已重新生成" % no, chapter_no=no)
         return {"status": "ok", "no": no, "file": ch["file"],
-                "title": ch["title"], "v85_ok": v85_result.get("ok")}
+                "title": ch["title"], "skill": used_skill, "v85_ok": v85_result.get("ok")}
     except Exception:
         traceback.print_exc()
         return JSONResponse({"error": "第%d章重新生成失败：%s" % (no, traceback.format_exc(limit=3))},

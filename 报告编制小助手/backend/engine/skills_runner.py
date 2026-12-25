@@ -1860,3 +1860,46 @@ def run_all(data, form, v85_result, files, work_dir, builtin_mds=None):
     except Exception as e:
         results[11] = {"ok": False, "md": "", "error": "第11章调度异常: %s" % e}
     return results
+
+
+def run_one(no, data, form, v85_result, files, work_dir, builtin_mds=None, chapter_mds=None):
+    """单章技能调用（P1）：与 run_all 同口径，返回 {"ok": bool, "md": str, "error": str}。
+
+    - 第1~3章：文本型概述技能，需 builtin_mds（内置生成器预填的语义字段）
+    - 第5~10章：计算/核查型技能
+    - 第11章：结论技能，需 chapter_mds（第5~10章 md，缺则视为空）
+    - 第4/12章：无分章技能，由内置 V85 引擎提供
+    """
+    if no not in (1, 2, 3, 5, 6, 7, 8, 9, 10, 11):
+        return {"ok": False, "md": "", "error": "第%d章无分章技能（由内置 V85 引擎生成）" % no}
+    os.makedirs(work_dir, exist_ok=True)
+    try:
+        if no in (1, 2, 3):
+            if not builtin_mds:
+                return {"ok": False, "md": "", "error": "第1~3章概述技能缺少内置预填内容"}
+            ok, md, err = run_ch1_3(data, form, builtin_mds, work_dir)
+            if not ok:
+                return {"ok": False, "md": "", "error": err or "概述技能执行失败"}
+            parts = split_ch1_3(md)
+            if not parts.get(no):
+                return {"ok": False, "md": "", "error": "概述技能输出缺第%d章" % no}
+            return {"ok": True, "md": parts[no], "error": err or ""}
+
+        jobs = {
+            5: (run_ch5, (data, form, v85_result, work_dir)),
+            6: (run_ch6, (data, form, v85_result, work_dir)),
+            7: (run_ch7, (data, form, files, work_dir)),
+            8: (run_ch8, (data, form, files, v85_result, work_dir)),
+            9: (run_ch9, (data, form, files, work_dir)),
+            10: (run_ch10, (data, form, v85_result, work_dir)),
+        }
+        if no in jobs:
+            fn, args = jobs[no]
+            ok, md, err = fn(*args)
+            return {"ok": ok, "md": md if ok else "", "error": err or ""}
+
+        ch_mds = {n: (chapter_mds or {}).get(n, "") for n in (5, 6, 7, 8, 9, 10)}
+        ok, md, err = run_ch11(data, form, v85_result, ch_mds, work_dir)
+        return {"ok": ok, "md": md if ok else "", "error": err or ""}
+    except Exception as e:
+        return {"ok": False, "md": "", "error": "第%d章技能调度异常: %s" % (no, e)}

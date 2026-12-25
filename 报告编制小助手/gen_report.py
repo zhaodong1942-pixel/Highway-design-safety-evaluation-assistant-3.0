@@ -3,7 +3,7 @@
 """gen_report.py - 命令行一键生成公路安评报告（两阶段）。
 
 依赖：仅 Python 标准库（无需 pip 安装任何包）。
-前提：先双击「启动报告编制小助手.bat」把服务跑起来（默认 http://127.0.0.1:8015）。
+前提：先双击「启动报告编制小助手.bat」把服务跑起来（默认 http://127.0.0.1:8016）。
 
 用法示例：
   python gen_report.py --project-name "G356公路改扩建" \
@@ -22,7 +22,7 @@ import urllib.request
 import uuid
 import webbrowser
 
-BASE = "http://127.0.0.1:8015"
+BASE = "http://127.0.0.1:8016"
 
 
 def _encode_multipart(fields, files):
@@ -81,11 +81,29 @@ def _get(url):
         sys.exit(1)
 
 
+def _wait_chapters(base, pid, timeout=600):
+    """P0-1 起 /api/generate_chapters 为后台任务，需轮询至 chapters_ready。"""
+    import time
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        st = json.loads(_get(base + "/api/project/" + urllib.parse.quote(pid, safe="")).decode())
+        status = st.get("status")
+        if status == "chapters_ready":
+            return st
+        if status == "error":
+            print("✗ 分章生成失败：%s" % (st.get("progress") or "请查看服务端日志"))
+            sys.exit(1)
+        time.sleep(1)
+    print("✗ 分章生成超时（%ss）" % timeout)
+    sys.exit(1)
+
+
 def main():
     p = argparse.ArgumentParser(description="命令行一键生成公路安评报告（两阶段）")
     p.add_argument("--base", default=BASE, help="服务地址，默认 %s" % BASE)
     p.add_argument("--project-name", required=True, help="项目名称（必填，写封面/定文件名）")
     p.add_argument("--design-speed", default="", help="设计速度 km/h（影响 V85）")
+    p.add_argument("--road-class", default="", help="公路等级（写封面/部分判定口径）")
     p.add_argument("--end-stake", default="", help="终点桩号 如 K27+227.319（与 --route-length 二选一）")
     p.add_argument("--route-length", default="", help="路线全长 km 如 27.270（V85 必需）")
     p.add_argument("--eval-stage", default="施工图设计阶段", help="评价阶段")
@@ -129,6 +147,7 @@ def main():
 
     # 3. 阶段1：分章 MD
     form = {"project_name": args.project_name, "design_speed": args.design_speed,
+            "road_class": args.road_class,
             "eval_stage": args.eval_stage, "design_stage": args.eval_stage,
             "consultant": args.consultant, "project_no": args.project_no,
             "report_date": args.report_date, "end_stake": args.end_stake,
@@ -137,7 +156,11 @@ def main():
     print("→ 阶段1：生成 12 章分章 md …")
     r1, _ = _post(base + "/api/generate_chapters",
                   fields=[("pid", pid), ("form_json", json.dumps(form))])
-    print("✓ 阶段1 完成，共 %d 章" % len(r1.get("chapters", [])))
+    if r1.get("status") == "started":
+        r1 = _wait_chapters(base, pid)
+        print("✓ 阶段1 完成，共 %d 章" % len(r1.get("chapters_ready", {})))
+    else:
+        print("✓ 阶段1 完成（缓存命中），共 %d 章" % len(r1.get("chapters", [])))
 
     # 4. 阶段2：合并 DOCX + 全文 MD
     print("→ 阶段2：合并 DOCX + 全文 MD …")

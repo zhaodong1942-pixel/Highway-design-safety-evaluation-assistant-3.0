@@ -471,9 +471,34 @@ def generate_chapter(pid, no, form_json="{}"):
         return {"error": "第%d章尚未生成分章，请先点击「分章 Markdown」" % no}
     try:
         files, data, v85_result, root, md_dir, out_dir, skill_dir = _prepare_context(pid, form)
+        # P1：单章调用分章技能（口径同 generate_chapters），失败自动回退内置生成器
+        sr = None
+        if no in (1, 2, 3, 5, 6, 7, 8, 9, 10, 11):
+            try:
+                from engine import skills_runner
+                builtin_mds = None
+                if no in (1, 2, 3):
+                    builtin_mds = {n: chapters.GEN_MAP[n](data, form) for n in (1, 2, 3)}
+                chapter_mds = None
+                if no == 11:
+                    chapter_mds = {}
+                    for n in (5, 6, 7, 8, 9, 10):
+                        c = next((x for x in chapters.CHAPTERS if x["no"] == n), None)
+                        if c:
+                            p = os.path.join(md_dir, c["file"])
+                            if os.path.isfile(p):
+                                with open(p, encoding="utf-8") as f:
+                                    chapter_mds[n] = f.read()
+                sr = skills_runner.run_one(no, data, form, v85_result, files, skill_dir,
+                                           builtin_mds=builtin_mds, chapter_mds=chapter_mds)
+            except Exception as e:
+                sr = {"ok": False, "md": "", "error": "技能调度异常: %s" % e}
+        used_skill = bool(sr and sr.get("ok") and sr.get("md"))
         ch = next(c for c in chapters.CHAPTERS if c["no"] == no)
         gen = chapters.GEN_MAP[no]
-        if no == 12:
+        if used_skill:
+            md = sr["md"]
+        elif no == 12:
             md = gen(data, form, v85_result, md_dir)
         elif no in (4, 6, 11):
             md = gen(data, form, v85_result)
@@ -484,7 +509,7 @@ def generate_chapter(pid, no, form_json="{}"):
             f.write(chapters.number_headings(no, md))
         storage.invalidate_consistency(ready, no)
         ready[str(no)] = {"ok": True, "path": path, "size": os.path.getsize(path),
-                          "title": ch["title"], "skill": False,
+                          "title": ch["title"], "skill": used_skill,
                           "gen_at": time.strftime("%Y-%m-%d %H:%M:%S"),
                           "review_missing": storage.review_missing(md),
                           "review_consistency": {"status": "outdated"}}
@@ -493,15 +518,19 @@ def generate_chapter(pid, no, form_json="{}"):
         updates = {"chapters_ready": ready}
         if no in (5, 6, 7, 8, 9, 10, 11):
             failed = set(meta.get("skills_failed") or [])
-            failed.add(no)
             msgs = dict(meta.get("skills_failed_msgs") or {})
-            msgs[str(no)] = "内置引擎重新生成（分章技能单章调用为后续 P1，暂未接入）"
+            if used_skill:
+                failed.discard(no)
+                msgs.pop(str(no), None)
+            else:
+                failed.add(no)
+                msgs[str(no)] = (sr or {}).get("error") or "内置引擎重新生成（分章技能执行失败）"
             updates.update(skills_failed=sorted(failed), skills_failed_msgs=msgs)
         storage.set_meta(pid, **updates)
         storage.touch_project(pid, stage="review", action="重生成第%d章" % no,
                               event_type="regenerate_chapter", summary="第%d章已重新生成" % no, chapter_no=no)
         return {"status": "ok", "no": no, "file": ch["file"], "title": ch["title"],
-                "v85_ok": v85_result.get("ok")}
+                "skill": used_skill, "v85_ok": v85_result.get("ok")}
     except Exception:
         import traceback as _tb
         return {"error": "第%d章重新生成失败：%s" % (no, _tb.format_exc(limit=3))}
