@@ -136,7 +136,18 @@
       return res.error ? fail(res.error, 400) : json(res.value);
     }
     if (path === "/api/ai_text" && method === "POST") {
-      const res = unwrap(await rpc("ai_text", fdValue(fd, "mode", "rewrite"), fdValue(fd, "text", "")));
+      const mode = fdValue(fd, "mode", "rewrite"), text = fdValue(fd, "text", "");
+      // 优先走静态服务同源代理（密钥不进浏览器、不受 CORS 限制）；
+      // 纯静态部署无 /__ai/chat（返回 404/405/501）时回退 Worker 内置 ai_text
+      try {
+        const r = await origFetch("/__ai/chat", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ mode, text }),
+        });
+        if (r.ok || r.status === 400) return r;
+      } catch (e) { /* 回退 Worker */ }
+      const res = unwrap(await rpc("ai_text", mode, text));
       return res.error ? fail(res.error, 400) : json(res.value);
     }
     if (path === "/api/check" && method === "POST") {

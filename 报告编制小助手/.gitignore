@@ -7,3 +7,4 @@ backend/.env
 
 # 构建同步保险：PWA 副本内禁止出现密钥文件
 pwa/py/backend/.env
+pwa/ai.env

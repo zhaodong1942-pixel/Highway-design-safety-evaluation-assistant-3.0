@@ -14,8 +14,6 @@ import re
 import urllib.error
 import urllib.request
 
-from generator import docx_gen
-
 _ENV_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
 _TIMEOUT = 120  # 秒（maas 类网关首包/排队可能较慢，留足余量）
 
@@ -44,6 +42,13 @@ _RULES = ("硬性规则：数字、桩号、指标、规范名称及条文编号
 _SEP_RE = re.compile(r"^\|(\s*:?-{2,}:?\s*\|)+$")
 _NUM_PREFIX_RE = re.compile(r"^\s*(?:\d+[\.、)）]|[（(]\d+[）)]|[-*•])\s*")
 
+
+
+def _plain(text):
+    """去行内格式标记（规则同 generator.docx_gen._md_inline_plain）。"""
+    t = re.sub(r"\*\*(.+?)\*\*", r"\1", text)
+    t = re.sub(r"\*([^*\n]+)\*", r"\1", t)
+    return re.sub(r"<u>(.*?)</u>", r"\1", t, flags=re.S)
 
 def _strip_fences(s):
     """剥掉模型偶尔仍会加的 ``` 代码块围栏。"""
@@ -131,7 +136,7 @@ def ai_text(mode, text):
         return False, "AI 服务未配置：请在 backend/.env 填写 AI_BASE_URL / AI_API_KEY / AI_MODEL 后重试（配置每次请求现读，无需重启）"
     if mode not in _MODE_PROMPT:
         return False, "不支持的操作类型：%s" % mode
-    plain = docx_gen._md_inline_plain(str(text)).strip()
+    plain = _plain(str(text)).strip()
     if not plain:
         return False, "选中内容为空"
 

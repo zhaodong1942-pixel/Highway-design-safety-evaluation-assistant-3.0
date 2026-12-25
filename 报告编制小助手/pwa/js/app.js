@@ -31,6 +31,11 @@
   const $ = (sel) => document.querySelector(sel);
   const $$ = (sel) => document.querySelectorAll(sel);
 
+  // 线性 SVG 图标（2026-12-24：替换 ✎ / 👁 / ✍ 等 emoji，统一界面图标风格）
+  const SVG_EDIT = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"/></svg>';
+  const SVG_EYE = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>';
+  const SVG_SPARK = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l1.8 4.7L18.5 9.5l-4.7 1.8L12 16l-1.8-4.7L5.5 9.5l4.7-1.8L12 3z"/><path d="M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9L19 15z"/></svg>';
+
   const ALL_CATS = ["doc", "table", "template", "skill"];
   const API_CAT = {
     doc: "data", table: "data",
@@ -1120,7 +1125,7 @@
     paperEditMode = false;
     $("#paperEditWrap").classList.add("hidden");
     $("#paperPreview").classList.remove("hidden");
-    $("#btnToggleEdit").textContent = "✎";
+    $("#btnToggleEdit").innerHTML = SVG_EDIT;
     $("#btnToggleEdit").title = "编辑本章内容";
     $("#btnToggleEdit").classList.remove("active");
     $("#progressArea").classList.remove("hidden");
@@ -1543,7 +1548,7 @@
     $("#paperPreview").classList.add("hidden");
     $("#paperEditWrap").classList.remove("hidden");
     $("#editorContent").value = editorOriginal;
-    $("#btnToggleEdit").textContent = "👁";
+    $("#btnToggleEdit").innerHTML = SVG_EYE;
     $("#btnToggleEdit").title = "返回预览";
     $("#btnToggleEdit").classList.add("active");
     updateEditorDirty();
@@ -1562,7 +1567,7 @@
     $("#paperEditWrap").classList.add("hidden");
     $("#paperPreview").classList.remove("hidden");
     $("#editorContent").value = editorOriginal;
-    $("#btnToggleEdit").textContent = "✎";
+    $("#btnToggleEdit").innerHTML = SVG_EDIT;
     $("#btnToggleEdit").title = "编辑本章内容";
     $("#btnToggleEdit").classList.remove("active");
   }
@@ -1723,14 +1728,14 @@
           // 标题旁 ✍ = 本节唯一生成入口（对齐商耘AI 徽标按钮）
           const ops = '<span class="h-ops"><button type="button" class="sec-gen"'
             + ' data-sec-regen="' + idVal + '"'
-            + ' title="调用内置引擎生成本节内容（其他节不变）">✍</button></span>';
+            + ' title="调用内置引擎生成本节内容（其他节不变）">' + SVG_SPARK + '</button></span>';
           if (lvl <= 2) out += "<h2" + ' id="' + idVal + '" class="sec">' + escInline(disp) + ops + "</h2>";
           else out += "<h" + lvl + ' id="' + idVal + '">' + escInline(disp) + ops + "</h" + lvl + ">";
           // 空节：占位 + 快速编写按钮（对齐参考页）
           if (secEmpty[li]) {
             bodyBuf += '<div class="sec-empty"><span class="sec-empty-hint">请输入或智能填写...</span>'
               + '<button type="button" class="sec-fill" data-sec-regen="' + idVal + '"'
-              + ' title="调用内置引擎生成本节内容">✍ 快速编写本节内容</button></div>';
+              + ' title="调用内置引擎生成本节内容">' + SVG_SPARK + ' 快速编写本节内容</button></div>';
           }
         } else {
           bodyBuf += "<h" + lvl + ">" + escInline(m[2].trim()) + "</h" + lvl + ">";
@@ -1756,7 +1761,7 @@
     flushPara(); flushList(); flushTable();
     closeSec();
     if (!out.trim()) {
-      out = '<p class="empty-hint">本章暂无内容。点击 ✎ 编辑整章，或在目录树用 ↻ 重新生成本章。</p>';
+      out = '<p class="empty-hint">本章暂无内容。点击右上角编辑按钮修改整章，或在目录树用 ↻ 重新生成本章。</p>';
     }
     return out;
   }

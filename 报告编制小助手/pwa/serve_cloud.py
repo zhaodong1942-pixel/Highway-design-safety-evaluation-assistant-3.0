@@ -27,6 +27,10 @@ mimetypes.add_type(
 mimetypes.add_type("application/octet-stream", ".whl")
 mimetypes.add_type("application/manifest+json", ".webmanifest")
 
+_ROOT = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(_ROOT, "py"))
+import ai_proxy  # noqa: E402
+
 try:
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
@@ -56,6 +60,7 @@ class StaticHandler(SimpleHTTPRequestHandler):
         "server.js",          # 本地 Node 兜底服务
         "启动离线版.bat",      # Windows 一键启动
         "README-PWA.md",      # 开发/交付文档
+        "ai.env",             # 离线版 AI 配置（若使用），绝不对外提供
     }
 
     # ------------------------------------------------------------------
@@ -134,6 +139,10 @@ class StaticHandler(SimpleHTTPRequestHandler):
             pass
         return super().send_head()
 
+    def do_POST(self):
+        if not ai_proxy.handle_post(self):
+            self.send_error(404, "Not Found")
+
     def send_response(self, code, message=None):
         """记录状态码：end_headers() 需要据此区分成功响应与错误响应。
 
@@ -147,7 +156,8 @@ class StaticHandler(SimpleHTTPRequestHandler):
     def end_headers(self):
         path = self.path.split("?")[0]
         # 错误响应一律不缓存：既避免 CDN 缓存 404，也保证屏蔽规则即时生效
-        if getattr(self, "_status_code", 200) >= 400 or path in ("/", "") or path.endswith((".html", "sw.js")):
+        if (getattr(self, "_status_code", 200) >= 400 or path in ("/", "") or path.startswith("/__ai/")
+                or path.endswith((".html", "sw.js"))):
             self.send_header("Cache-Control", "no-cache, no-store, must-revalidate")
         else:
             # pyodide 运行时 / 轮子 / 字体 版本固定，可放心长缓存

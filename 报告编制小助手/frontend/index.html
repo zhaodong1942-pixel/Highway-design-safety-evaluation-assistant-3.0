@@ -10,10 +10,13 @@
 <body>
 <div id="app">
 
-  <!-- U1 顶栏（2026-12-01 UI 对齐：hero banner 压缩为紧凑导航条） -->
+  <!-- U1 顶栏（2026-12-24 对齐商耘：品牌标记 + 分组工具区） -->
   <header class="topbar">
     <div class="topbar-inner">
       <div class="brand">
+        <span class="brand-logo" aria-hidden="true">
+          <svg viewBox="0 0 28 28" width="28" height="28"><defs><linearGradient id="brandGrad" x1="0" y1="0" x2="28" y2="28" gradientUnits="userSpaceOnUse"><stop stop-color="#4b7bff"/><stop offset="1" stop-color="#7a6cff"/></linearGradient></defs><rect width="28" height="28" rx="8" fill="url(#brandGrad)"/><path d="M8.5 20.5L14 8l5.5 12.5M11 15.5h6" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </span>
         <span class="brand-name">道序安评</span>
         <span class="brand-tag">JTG B05—2015</span>
       </div>
@@ -21,7 +24,8 @@
         <button type="button" class="btn-ghost hidden" id="btnEnterWs">文档工作台</button>
         <button type="button" class="btn-ghost" id="btnHistory" title="查看本机已保存的项目会话和成果版本">历史项目</button>
         <button type="button" class="btn-ghost" id="btnPrefOpen" title="排版偏好与图表主题色（预览即生效）">个性化</button>
-        <button type="button" class="btn-ghost" id="btnNewSession"
+        <span class="topbar-sep" aria-hidden="true"></span>
+        <button type="button" class="btn-soft" id="btnNewSession"
                 title="新建空白会话；当前会话及其成果仍保留在服务端，可通过地址栏 ?pid= 找回">新建会话</button>
         <span id="serverDot" class="server-dot" title="服务状态"></span>
       </div>
@@ -32,7 +36,7 @@
   <div id="docBar" class="doc-bar hidden">
     <div class="doc-bar-inner">
       <div class="doc-left">
-        <span class="doc-icon">📄</span>
+        <span class="doc-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h4"/></svg></span>
         <span id="docName" class="doc-name" title="项目名称（修改请点右侧「编辑项目信息」）">未命名项目</span>
         <span class="doc-meta">总字数：<b id="docWords">—</b></span>
         <span id="docSaveState" class="doc-savestate">已保存</span>
@@ -41,9 +45,9 @@
         <button type="button" class="btn-ghost toc-toggle" id="btnTocDrawer">目录</button>
         <button type="button" class="btn-ghost" id="btnCheckOpen" title="扫描已保存章节的一致性、导出风险和题注编号">项目体检 <span id="checkBadge" class="ch-badge hidden"></span></button>
         <button type="button" class="btn-ghost" id="btnBackSetup">编辑项目信息</button>
-        <button type="button" class="btn-primary" id="btnAssemble" title="合并 12 章分章并生成完整 DOCX 报告">汇总 Word 报告</button>
         <!-- 下载入口仅在已有汇总产物时出现 -->
-        <a class="btn-ghost hidden" id="dlDocxBar" href="#">下载 Word 报告</a>
+        <a class="btn-secondary hidden" id="dlDocxBar" href="#">下载 Word 报告</a>
+        <button type="button" class="btn-primary" id="btnAssemble" title="合并 12 章分章并生成完整 DOCX 报告">汇总 Word 报告</button>
       </div>
     </div>
   </div>
@@ -78,7 +82,7 @@
         <div class="paper-head">
           <h1 id="paperTitle" class="paper-title">章节</h1>
           <span class="paper-head-ops">
-            <button type="button" class="icon-btn" id="btnToggleEdit" title="编辑本章内容">✎</button>
+            <button type="button" class="icon-btn" id="btnToggleEdit" title="编辑本章内容" aria-label="编辑本章内容"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 3a2.828 2.828 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5L17 3z"/></svg></button>
           </span>
         </div>
         <div class="editor-meta-line"><span class="editor-meta" id="editorMeta"></span></div>
@@ -109,13 +113,22 @@
   </aside>
   <!-- ========== 生成前态：流程条 + 卡片表单 ========== -->
   <div id="setupView">
-    <!-- 流程指示条（对齐「生成→审核编辑→导出」闭环） -->
-    <nav class="steps">
-      <div class="step"><b>1</b><div class="step-text"><span class="step-title">填写信息</span><span class="step-sub">项目与咨询单位</span></div></div>
-      <div class="step"><b>2</b><div class="step-text"><span class="step-title">准备资料</span><span class="step-sub">说明与数据表</span></div></div>
-      <div class="step"><b>3</b><div class="step-text"><span class="step-title">生成章节</span><span class="step-sub">12 个章节 MD</span></div></div>
-      <div class="step"><b>4</b><div class="step-text"><span class="step-title">审核编辑</span><span class="step-sub">在线修订 / 重生成</span></div></div>
-      <div class="step"><b>5</b><div class="step-text"><span class="step-title">汇总报告</span><span class="step-sub">DOCX + MD 成果</span></div></div>
+    <!-- 欢迎带（2026-12-24 对齐商耘首页：标题 + 副标题，不放大插画） -->
+    <section class="welcome" aria-labelledby="welcomeTitle">
+      <h1 id="welcomeTitle" class="welcome-title">开始编制安全性评价报告</h1>
+      <p class="welcome-sub">JTG B05—2015 · 固定 12 章框架 · 上传资料后按章生成，在线修订再汇总导出</p>
+    </section>
+
+    <!-- 流程轨道（单条胶囊轨道：当前步高亮，窄屏折叠为「步骤 1–2 / 5」） -->
+    <nav class="steps" aria-label="编制流程">
+      <p class="steps-compact"><b>1–2</b>填写信息与准备资料<span>共 5 步</span></p>
+      <ol class="steps-rail">
+        <li class="step on"><b>1</b><div class="step-text"><span class="step-title">填写信息</span><span class="step-sub">项目与咨询单位</span></div></li>
+        <li class="step on"><b>2</b><div class="step-text"><span class="step-title">准备资料</span><span class="step-sub">说明与数据表</span></div></li>
+        <li class="step next"><b>3</b><div class="step-text"><span class="step-title">生成章节</span><span class="step-sub">12 个章节 MD</span></div></li>
+        <li class="step"><b>4</b><div class="step-text"><span class="step-title">审核编辑</span><span class="step-sub">在线修订 / 重生成</span></div></li>
+        <li class="step"><b>5</b><div class="step-text"><span class="step-title">汇总报告</span><span class="step-sub">DOCX + MD 成果</span></div></li>
+      </ol>
     </nav>
 
     <main class="main">
@@ -327,7 +340,7 @@
     <main class="main">
       <section class="card">
         <div class="card-head">
-          <span class="card-num">📋</span>
+          <span class="card-num" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 4.5v-1h6v1M8.5 10h7M8.5 14h7M8.5 18h4"/></svg></span>
           <div>
             <h2 class="card-title">报告大纲</h2>
             <p class="card-sub" id="outlineSub">报告将按以下章节框架生成分章 Markdown；确认框架后点击「开始生成章节」。</p>

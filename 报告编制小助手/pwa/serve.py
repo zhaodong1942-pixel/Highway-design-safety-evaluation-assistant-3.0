@@ -5,7 +5,6 @@
 功能：以本目录为站点根起静态服务，自动选择空闲端口（8080 起），自动打开浏览器。
 完全离线可用（资源全部在本地目录），无任何外部网络依赖。
 """
-import functools
 import mimetypes
 import os
 import socket
@@ -28,7 +27,21 @@ except Exception:
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 os.chdir(ROOT)
-Handler = functools.partial(SimpleHTTPRequestHandler, directory=ROOT)
+sys.path.insert(0, os.path.join(ROOT, "py"))
+import ai_proxy  # noqa: E402
+class Handler(SimpleHTTPRequestHandler):
+    def __init__(self, *a, **k):
+        super().__init__(*a, directory=ROOT, **k)
+
+    def do_GET(self):
+        if self.path.split("?")[0] == "/ai.env":   # AI 配置文件不对外提供
+            self.send_error(404, "Not Found")
+            return
+        return super().do_GET()
+
+    def do_POST(self):
+        if not ai_proxy.handle_post(self):
+            self.send_error(404, "Not Found")
 
 
 def find_port(start=8080, tries=20):

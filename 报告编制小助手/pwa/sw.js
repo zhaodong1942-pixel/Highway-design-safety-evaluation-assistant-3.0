@@ -14,12 +14,14 @@
 "use strict";
 
 /* v2：index.html 已改用 style.css?v=20261220，升级缓存名以清除 v1 中的旧 CSS 引用
- * v4：2026-12-04 build_pwa 同步引擎（编号标题、ai_edit、ref_ 改名），Cache-First 的引擎源码需清旧缓存 */
-const CACHE = "highway-report-offline-v4";
+ * v4：2026-12-04 build_pwa 同步引擎（编号标题、ai_edit、ref_ 改名），Cache-First 的引擎源码需清旧缓存
+ * v5：2026-12-24 UI 对齐商耘（新 token / 顶栏 / 欢迎带 / 步骤轨道 / 工作台），style.css?v=20261224 需清旧缓存
+ * v6：2026-12-24 离线版 AI 重写改走同源代理 /__ai/chat（api-offline.js 变更），清旧缓存 */
+const CACHE = "highway-report-offline-v6";
 const SHELL = [
   "./",
   "./index.html",
-  "./css/style.css?v=20261220",
+  "./css/style.css?v=20261224",
   "./js/app.js",
   "./js/pyodide_bridge.js",
   "./js/pyodide_worker.js",

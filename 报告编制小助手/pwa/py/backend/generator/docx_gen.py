@@ -3336,6 +3336,7 @@ def _fill_images(doc, md_files):
     paras = [el for el in list(body) if el.tag == qn("w:p")]
     replaced = 0
     last_img_para = None  # 上一个含占位图的段落（供无占位图的新增复制）
+    used_targets = set()  # 已填入图片的占位段落，避免相邻图题重复命中
     for i, el in enumerate(paras):
         pPr = el.find(qn("w:pPr"))
         st = None
@@ -3353,13 +3354,20 @@ def _fill_images(doc, md_files):
         if not alt:
             continue
         png_path = img_map[alt]
-        # 找该图题后面第一个含占位图的段落
+        # 模板排版为「图在上、图题在下」（a0 图题前紧邻 af5 占位图段落），
+        # 故优先向前找未使用的占位图；兼容「图题在前、图在后」则回退向后找
         target = None
-        for j in range(i + 1, min(len(paras), i + 4)):
-            if paras[j].findall(".//" + qn("a:blip")):
+        for j in range(i - 1, max(-1, i - 4), -1):
+            if paras[j] not in used_targets and paras[j].findall(".//" + qn("a:blip")):
                 target = paras[j]
                 break
+        if target is None:
+            for j in range(i + 1, min(len(paras), i + 4)):
+                if paras[j] not in used_targets and paras[j].findall(".//" + qn("a:blip")):
+                    target = paras[j]
+                    break
         if target is not None:
+            used_targets.add(target)
             blip = target.findall(".//" + qn("a:blip"))[0]
             rId, image = doc.part.get_or_add_image(png_path)
             blip.set(qn("r:embed"), rId)
